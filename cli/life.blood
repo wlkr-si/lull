@@ -1,0 +1,102 @@
+namespace lull.cli
+
+const LABEL: str = "si.wlkr.lull"
+
+@derive(std.Json)
+pub struct Done { pub changed: bool, pub state: str }
+
+priv fn launch(program: str, move args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Process.run_status(std.sys.Command { program: program.clone(), args, cwd: "/", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 30_000_000_000 })?
+}
+
+priv fn mac_only(what: str) fails { Refused } {
+    if !(std.os.target() is .MacOs) { fail Refused { why: "$what is for a Mac; here use a service and lull play" } }
+}
+
+priv fn bundle() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let me = std.sys.Process.self_path() ?? ""
+    let cut = me.split("/Contents/MacOS/")
+    if cut.len() == 2 && cut[0].ends_with(".app") {
+        let brewed = cut[0].split("/Cellar/lull/")
+        return if brewed.len() == 2 { "${brewed[0]}/opt/lull/Lull.app" } else { cut[0].clone() }
+    }
+    for app in ["/Applications/Lull.app", "${std.os.env("HOME") ?? ""}/Applications/Lull.app"] { if std.sys.Fs.exists(app) ?? false { return app.clone() } }
+    fail Refused { why: "Lull.app isn't installed; put it in Applications first" }
+}
+
+priv fn up() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, lull.host.Base } { (try lull.host.status()).is_ok() }
+
+priv fn settled(want: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, lull.host.Base } {
+    for _try in 0..200u64 {
+        if up() == want { return true }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    false
+}
+
+pub fn start() -> Done needs { std.sys.Host, lull.host.Base } fails { Refused, std.sys.IoError } {
+    mac_only("start")?
+    if up() { return Done { changed: false, state: "running" } }
+    if (std.sys.Fs.exists(agent()) ?? false) {
+        launch("/bin/launchctl", ["kickstart", "${domain()?}/$LABEL"])?
+        if settled(true) { return Done { changed: true, state: "running" } }
+    }
+    launch("/usr/bin/open", ["-g", "-a", bundle()?])?
+    if !settled(true) { fail Refused { why: "Lull.app didn't start within 10 seconds" } }
+    Done { changed: true, state: "running" }
+}
+
+pub fn stop() -> Done needs { std.sys.Host, lull.host.Base } fails { Refused, std.sys.IoError } {
+    mac_only("stop")?
+    let pid = if (try lull.host.status()) is .Ok(now) { now.pid } else { 0 }
+    if pid == 0 { return Done { changed: false, state: "stopped" } }
+    try { lull.host.Base.end(pid)? } catch { std.os.Errno { .. } => fail Refused { why: "couldn't stop process $pid" } }
+    if !settled(false) { fail Refused { why: "Lull didn't stop within 10 seconds" } }
+    Done { changed: true, state: "stopped" }
+}
+
+priv fn agent() -> str needs { std.sys.Env } { "${std.os.env("HOME") ?? ""}/Library/LaunchAgents/$LABEL.plist" }
+
+priv fn domain() -> str needs { std.sys.Process } fails { std.sys.IoError } { "gui/${launch("/usr/bin/id", ["-u"])?.stdout.trim()}" }
+
+priv fn plist(program: str) -> str {
+    """
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>$program</string><string>watch</string></array>
+  <key>AssociatedBundleIdentifiers</key><string>$LABEL</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>ThrottleInterval</key><integer>10</integer>
+</dict>
+</plist>
+"""
+}
+
+pub fn login(state: str) -> Done needs { std.sys.Host, lull.host.Base } fails { Refused, std.sys.IoError } {
+    mac_only("login")?
+    let on = std.sys.Fs.exists(agent()) ?? false
+    if state == "" { return Done { changed: false, state: if on { "on" } else { "off" } } }
+    if state != "on" && state != "off" { fail Refused { why: "login is on or off, not '$state'" } }
+    if state == "off" {
+        if !on { return Done { changed: false, state: "off" } }
+        launch("/bin/launchctl", ["bootout", "${domain()?}/$LABEL"])?
+        std.sys.Fs.remove(agent())?
+        return Done { changed: true, state: "off" }
+    }
+    let text = plist("${bundle()?}/Contents/MacOS/Lull")
+    if on && (std.sys.Fs.read_text(agent()) ?? "") == text { return Done { changed: false, state: "on" } }
+    if on { launch("/bin/launchctl", ["bootout", "${domain()?}/$LABEL"])? } else if up() { stop()? }
+    std.sys.Fs.make_dir_all("${std.os.env("HOME") ?? ""}/Library/LaunchAgents")?
+    std.sys.Fs.write_atomic(agent(), std.bytes.of_str(text))?
+    for _try in 0..20u64 {
+        if launch("/bin/launchctl", ["bootstrap", domain()?, agent()])?.status is .Code { code } && code == 0 { break }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+    if !settled(true) { fail Refused { why: "macOS didn't start Lull; see launchctl print ${domain()?}/$LABEL" } }
+    Done { changed: true, state: "on" }
+}

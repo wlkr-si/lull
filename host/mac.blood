@@ -1,0 +1,119 @@
+namespace lull.host
+
+const JOIN: f64 = 60.0
+const GRACE: f64 = 1.0
+
+pub fn watch() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Base, Mac } fails { std.sys.IoError, Refused } {
+    if !(std.os.target() is .MacOs) { fail Refused { code: "refused", why: "watch is for a Mac; here use lull play" } }
+    if Mac.open() != 0 { fail Refused { code: "refused", why: "there is no desktop to draw on; run it as the person signed in" } }
+    let now_saved = saved()
+    let looked: f64 = 0.0
+    let began: f64 = 0.0
+    let said = ""
+    let stages: Vec<lull.Stage> = []
+    offer(now_saved)
+    while Base.stopping() == 0 {
+        let now = unix()
+        if now - looked >= 1.0 || now < looked {
+            looked = now
+            let fresh = saved()
+            if fresh.scene != now_saved.scene || fresh.place != now_saved.place { stages.clear() }
+            if fresh.scene != now_saved.scene { offer(fresh) }
+            now_saved = fresh
+        }
+        let asked = called()
+        let pick = Mac.picked()
+        if pick == 1 { asked = true }
+        if pick == 2 { break }
+        if pick >= 100 && (pick - 100).to_u64() < lull.SCENES.len() {
+            keep(change(now_saved, "scene", lull.about(lull.SCENES[(pick - 100).to_u64()]).name)?)?
+            looked = 0.0
+        }
+        let idle = Mac.idle()
+        let absent = idle >= now_saved.after.to_f64() * 60.0
+        let gone = Mac.away() != 0
+        let hidden = !wanted()
+        Mac.awake(if !(absent || began > 0.0) || now_saved.awake == "off" { 0 } else if now_saved.awake == "screen" && !hidden { 2 } else { 1 })
+        if began > 0.0 && (gone || hidden || now - idle > began + GRACE) {
+            began = 0.0
+            Mac.clear()
+            stages.clear()
+            continue
+        }
+        if began == 0.0 {
+            let stage = if gone { "away" } else if hidden { "hidden" } else { "waiting" }
+            if gone || hidden || !(asked || absent) {
+                if said != stage {
+                    tell(now_saved, stage, [], idle)?
+                    said = stage.clone()
+                }
+                Mac.pump(250)
+                continue
+            }
+            began = now
+        }
+        if Mac.changed() != 0 { stages.clear() }
+        if stages.len() == 0 {
+            stages = raise(now_saved)
+            if stages.len() == 0 { fail Refused { code: "failed", why: "this Mac reports no screens" } }
+            said = ""
+        }
+        let beat = (unix() * lull.RATE).floor().to_i64()
+        for i in 0..stages.len() {
+            let from = lull.tick(mut stages[i], beat.to_f64() / lull.RATE)
+            if said != "playing" { from = 0 }
+            Mac.put(i.to_i32(), stages[i].frame.view_of(), stages[i].w, from)
+        }
+        if said != "playing" {
+            tell(now_saved, "playing", stages.view_of(), idle)?
+            said = "playing"
+        }
+        Mac.pump(until(beat + 1))
+    }
+    Mac.clear()
+    Mac.awake(0)
+    tell(now_saved, "stopped", [], 0.0)?
+}
+
+priv fn offer(s: Saved) needs { Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let names = std.text.join([lull.about(x).name.clone() for x in lull.SCENES], "\n")
+    let chosen: i32 = 0
+    for i in 0..lull.SCENES.len() { if lull.about(lull.SCENES[i]).name == s.scene { chosen = i.to_i32() } }
+    Mac.menu(std.bytes.of_str(names), chosen)
+}
+
+priv fn raise(s: Saved) -> Vec<lull.Stage> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Mac } {
+    if !(std.os.target() is .MacOs) { return [] }
+    let sizes: [u64; 16] = [0; 16]
+    let count = Mac.screens(mut sizes).to_u64()
+    let place = saved_place(s)
+    let scene = lull.find(s.scene) ?? lull.Scene.Valley
+    let full: f64 = 0.0
+    for i in 0..count { full += sizes[i * 2].to_f64() * 1440.0 / sizes[i * 2 + 1].to_f64() + (if i > 0 { JOIN } else { 0.0 }) }
+    let left: f64 = 0.0
+    let made: Vec<lull.Stage> = []
+    for i in 0..count {
+        let w = sizes[i * 2]
+        let h = sizes[i * 2 + 1]
+        let unit = h.to_f64() / 1440.0
+        let now = unix()
+        let stage = lull.Stage.new(scene, w, h, (left * unit).to_f32(), (full * unit).to_f32(), place, now)
+        lull.settle(mut stage, now)
+        Mac.cover(i.to_i32(), w, h)
+        made.push(move stage)
+        left += w.to_f64() / unit + JOIN
+    }
+    made
+}
+
+priv fn tell(s: Saved, stage: str, stages: [lull.Stage], idle: f64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Base } fails { std.sys.IoError } {
+    let place = saved_place(s)
+    let told = Told {
+        version: VERSION, scene: s.scene.clone(), pid: Base.pid(), screen: "mac", side: "one", stage: stage.clone(), since: unix().to_i64(),
+        width: if stages.len() > 0 { stages[0].w } else { 0 }, height: if stages.len() > 0 { stages[0].h } else { 0 }, screens: stages.len(),
+        lat: place.lat, lon: place.lon,
+    }
+    put("status.json", std.json.encode(told))?
+    std.sys.Stdio.eprintln("$stage after ${idle.round().to_i64()} s without input")
+}

@@ -47,6 +47,7 @@ priv fn text(mut words: Vec<u32>, s: str) {
 }
 
 priv fn flush(mut d: Desk, gift: i32) needs { Glue } fails { Refused, std.os.Errno } {
+    if !(std.os.target() is .Linux) { return }
     if d.out.len() == 0 { return }
     let sent = try {
         Glue.send(d.sock, d.out.view_of(), gift)?
@@ -63,6 +64,7 @@ priv fn flush(mut d: Desk, gift: i32) needs { Glue } fails { Refused, std.os.Err
 priv fn word(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
 
 priv fn listen(mut d: Desk, ms: i32) needs { Glue } fails { std.os.Errno } {
+    if !(std.os.target() is .Linux) { return }
     if Glue.wait(d.sock, ms) != 1 { return }
     let more: Vec<u8> = Vec.filled(16384, 0)
     let got = Glue.receive(d.sock, mut more)?
@@ -126,6 +128,7 @@ priv fn door() -> str needs { std.sys.Env } fails { Refused } {
 }
 
 priv fn call(path: str) -> i32 needs { Glue } fails { std.os.Errno, std.Malformed } {
+    if !(std.os.target() is .Linux) { return -1 }
     provide { std.mem.Arena } { Glue.connect(std.ffi.CStr.from_str(path)?)? }
 }
 
@@ -137,7 +140,8 @@ pub fn make(settings: Settings, screen: str, w: u64, h: u64) -> Show needs { std
     Show { stage: lull.Stage.new(settings.scene, w, h, left, full, settings.place, unix()), side: settings.side.clone(), screen: screen.clone(), said: "" }
 }
 
-pub fn desktop(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Glue } fails { std.sys.IoError, std.os.Errno, std.Malformed, Refused } {
+pub fn desktop(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Glue, Base } fails { std.sys.IoError, std.os.Errno, std.Malformed, Refused } {
+    if !(std.os.target() is .Linux) { fail Refused { code: "refused", why: "this needs Linux" } }
     let d = Desk {
         sock: call(door()?)?, out: [], held: [], names: [0; 3], greeted: false, w: 0, h: 0, fresh: false, closed: false,
         free: [true; 3], ready: true, trouble: "",
@@ -145,7 +149,7 @@ pub fn desktop(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Cloc
     say(mut d, 1, 1, [REGISTRY])
     say(mut d, 1, 0, [HELLO])
     flush(mut d, -1)?
-    while !d.greeted && !d.closed && Glue.stopping() == 0 { listen(mut d, 1000)? }
+    while !d.greeted && !d.closed && Base.stopping() == 0 { listen(mut d, 1000)? }
     if d.names[0] == 0 || d.names[1] == 0 || d.names[2] == 0 { fail Refused { code: "refused", why: "this desktop can't show overlays" } }
     bind(mut d, 0, "wl_compositor", 4, COMPOSITOR)
     bind(mut d, 1, "wl_shm", 1, MEMORY)
@@ -161,8 +165,8 @@ pub fn desktop(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Cloc
     say(mut d, LAYER, 4, [0])
     say(mut d, SURFACE, 6, [])
     flush(mut d, -1)?
-    while !d.fresh && !d.closed && Glue.stopping() == 0 { listen(mut d, 1000)? }
-    if d.closed || Glue.stopping() != 0 { return complain(d)? }
+    while !d.fresh && !d.closed && Base.stopping() == 0 { listen(mut d, 1000)? }
+    if d.closed || Base.stopping() != 0 { return complain(d)? }
     let w = d.w
     let h = d.h
     d.fresh = false
@@ -179,7 +183,7 @@ pub fn desktop(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Cloc
     let shown = ""
     let last: i64 = 0
     let clear: Vec<u32> = []
-    while Glue.stopping() == 0 && !d.closed && !d.fresh {
+    while Base.stopping() == 0 && !d.closed && !d.fresh {
         let stage = if wanted() { "playing" } else { "hidden" }
         if called() { shown = "" }
         if d.ready && shown == stage { report(mut show, stage)? }

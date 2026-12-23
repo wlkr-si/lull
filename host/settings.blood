@@ -1,0 +1,77 @@
+namespace lull.host
+
+@derive(std.Json)
+pub struct Saved {
+    pub scene: str = "valley"
+    pub after: u64 = 10
+    pub place: str = "auto"
+    pub awake: str = "computer"
+}
+
+@derive(std.Json)
+pub struct Setting { pub key: str, pub value: str, pub kind: str, pub what: str }
+
+pub const KEYS: [str; 4] = ["scene", "after", "place", "awake"]
+
+priv fn drawer() -> str needs { std.sys.Env } {
+    if std.os.target() is .MacOs { return support() }
+    let set = std.os.env("XDG_CONFIG_HOME") ?? ""
+    if set != "" { return "$set/lull" }
+    let home = std.os.env("HOME") ?? ""
+    if home == "" { "" } else { "$home/.config/lull" }
+}
+
+pub fn plain() -> Saved { Saved { scene: "valley", after: 10, place: "auto", awake: "computer" } }
+
+pub fn saved() -> Saved needs { std.sys.Env, std.sys.Fs } {
+    let dir = drawer()
+    if dir == "" { return plain() }
+    std.json.decode<Saved>(std.sys.Fs.read_text("$dir/settings.json") ?? "") ?? plain()
+}
+
+pub fn keep(s: Saved) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let dir = drawer()
+    if dir == "" { fail Refused { code: "refused", why: "there is nowhere to keep settings; HOME isn't set" } }
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic("$dir/settings.json", std.bytes.of_str(std.json.encode(s)))?
+}
+
+pub fn setting(s: Saved, key: str) -> Setting fails { Refused } {
+    match key {
+        "scene" => Setting { key: "scene", value: s.scene.clone(), kind: "scene", what: "Which scene to show; lull scenes lists them" },
+        "after" => Setting { key: "after", value: "${s.after}", kind: "minutes", what: "Idle minutes before the picture appears, on a Mac" },
+        "place" => Setting { key: "place", value: s.place.clone(), kind: "place", what: "auto for your time zone, or latitude,longitude such as 40.7,-74" },
+        "awake" => Setting { key: "awake", value: s.awake.clone(), kind: "computer, screen or off", what: "What a plugged-in Mac keeps awake while you're away. With screen it won't lock itself while the picture is up" },
+        _ => fail Refused { code: "refused", why: "there is no setting called '$key'; lull settings list shows them" },
+    }
+}
+
+pub fn change(s: Saved, key: str, to: str) -> Saved fails { Refused } {
+    let next = s.clone()
+    match key {
+        "scene" => {
+            if !(lull.find(to) is .Some(_)) { fail Refused { code: "refused", why: "there is no scene called '$to'; lull scenes lists them" } }
+            next.scene = to.clone()
+        },
+        "after" => {
+            let n = std.num.parse_u64(to) ?? 0
+            if n < 1 || n > 1440 { fail Refused { code: "refused", why: "after is whole minutes from 1 to 1440, not '$to'" } }
+            next.after = n
+        },
+        "place" => {
+            if to != "auto" && !(read_place(to) is .Some(_)) { fail Refused { code: "refused", why: "place is auto, or latitude,longitude such as 40.7,-74" } }
+            next.place = to.clone()
+        },
+        "awake" => {
+            if to != "computer" && to != "screen" && to != "off" { fail Refused { code: "refused", why: "awake is computer, screen or off, not '$to'" } }
+            next.awake = to.clone()
+        },
+        _ => { setting(s, key)? },
+    }
+    next
+}
+
+pub fn saved_place(s: Saved) -> lull.Place needs { std.sys.Env, std.sys.Fs } {
+    if read_place(s.place) is .Some(p) { return p }
+    here()
+}
