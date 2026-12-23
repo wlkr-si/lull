@@ -1,0 +1,122 @@
+namespace lull.host
+
+pub struct Refused { pub code: str, pub why: str }
+
+@derive(std.Json)
+pub struct Told {
+    pub version: str
+    pub pid: i32
+    pub screen: str
+    pub side: str
+    pub stage: str
+    pub since: i64
+    pub width: u64
+    pub height: u64
+    pub lat: f64
+    pub lon: f64
+}
+
+@derive(std.Json)
+pub struct Status {
+    pub version: str
+    pub pid: i32
+    pub screen: str
+    pub side: str
+    pub stage: str
+    pub since: i64
+    pub width: u64
+    pub height: u64
+    pub place: Vec<f64>
+    pub sun_height: f64
+    pub moon_height: f64
+    pub moon_lit: f64
+}
+
+pub const VERSION: str = "0.1.0"
+
+pub struct Show {
+    pub stage: lull.Stage
+    pub side: str
+    pub screen: str
+    pub said: str
+}
+
+pub fn unix() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1000000000.0 }
+
+priv fn folder() -> str needs { std.sys.Env, std.sys.Fs } {
+    let named = std.os.env("LULL_RUN") ?? ""
+    if named != "" { return named }
+    let private = std.os.env("XDG_RUNTIME_DIR") ?? ""
+    if private == "" || (std.sys.Fs.exists("/run/lull") ?? false) { return "/run/lull" }
+    "$private/lull"
+}
+
+pub fn put(name: str, text: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = folder()
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic("$dir/$name", std.bytes.of_str(text))?
+}
+
+priv fn note() -> str needs { std.sys.Env, std.sys.Fs } {
+    let dir = folder()
+    (std.sys.Fs.read_text("$dir/hide") ?? "").trim()
+}
+
+pub fn wanted() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } { (std.num.parse_f64(note()) ?? 0.0) <= unix() }
+
+pub fn called() -> bool needs { std.sys.Env, std.sys.Fs } {
+    if note() != "0" { return false }
+    let dir = folder()
+    try {
+        std.sys.Fs.remove("$dir/hide")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn report(mut show: Show, stage: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Glue } fails { std.sys.IoError } {
+    if show.said == stage { return }
+    let told = Told {
+        version: VERSION, pid: Glue.pid(), screen: show.screen.clone(), side: show.side.clone(), stage: stage.clone(), since: unix().to_i64(),
+        width: show.stage.w, height: show.stage.h, lat: show.stage.place.lat, lon: show.stage.place.lon,
+    }
+    put("status.json", std.json.encode(told))?
+    std.sys.Stdio.eprintln(stage)
+    show.said = stage.clone()
+}
+
+pub fn status() -> Status needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let dir = folder()
+    let text = std.sys.Fs.read_text("$dir/status.json") ?? ""
+    let told: Told = std.json.decode(text) ?? { return down()? }
+    if !(std.sys.Fs.exists("/proc/${told.pid}") ?? false) { return down()? }
+    let sky = lull.heavens(unix(), lull.Place { lat: told.lat, lon: told.lon })
+    Status {
+        version: told.version, pid: told.pid, screen: told.screen, side: told.side, stage: told.stage, since: told.since,
+        width: told.width, height: told.height, place: [told.lat, told.lon],
+        sun_height: tenth(sky.sun.alt), moon_height: tenth(sky.moon.alt), moon_lit: (sky.lit * 100.0).round() / 100.0,
+    }
+}
+
+priv fn down() -> Status fails { Refused } { fail Refused { code: "not_running", why: "lull isn't running on this machine; start its service" } }
+
+priv fn tenth(x: f64) -> f64 { (x * 10.0).round() / 10.0 }
+
+pub fn ask(hide: str, hoped: [str]) -> Status needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    status()?
+    put("hide", hide)?
+    for _ in 0..200 {
+        let now = status()?
+        for h in hoped { if now.stage == h { return now } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail Refused { code: "failed", why: "lull didn't react within 4 seconds" }
+}
+
+pub fn blit(fd: i32, stage: lull.Stage, w: u64, h: u64, stride: u64, from: u64, base: u64) needs { Glue } fails { std.os.Errno } {
+    let frame = stage.frame.view_of()
+    if stage.w == w && stride == w {
+        Glue.put(fd, frame[from * w..h * w], base + from * w * 4)?
+        return
+    }
+    for y in from..h { Glue.put(fd, frame[y * stage.w..y * stage.w + w], base + y * stride * 4)? }
+}

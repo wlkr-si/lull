@@ -1,0 +1,83 @@
+namespace lull.host
+
+const LOGIN: i32 = 1
+
+priv fn active() -> i32 needs { std.sys.Fs } {
+    let name = (std.sys.Fs.read_text("/sys/class/tty/tty0/active") ?? "").trim()
+    if !name.starts_with("tty") { return 0 }
+    (std.num.parse_u64(name[3..]) ?? 0).to_i32()
+}
+
+priv fn activate(vt: i32) needs { std.sys.Fs, std.sys.Clock, Glue } {
+    Glue.activate(vt)
+    for _ in 0..250 {
+        Glue.courtesy()
+        if active() == vt { return }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn about(name: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text("/sys/class/graphics/fb0/$name") ?? "").trim() }
+
+pub fn screen() -> (u64, u64, u64) needs { std.sys.Fs } fails { Refused } {
+    let size = about("virtual_size").split(",")
+    if size.len() != 2 { fail Refused { code: "refused", why: "this machine has no console screen" } }
+    let w = std.num.parse_u64(size[0]) ?? 0
+    let h = std.num.parse_u64(size[1]) ?? 0
+    let stride = std.num.parse_u64(about("stride")) ?? 0
+    if about("bits_per_pixel") != "32" || w < 16 || h < 8 { fail Refused { code: "refused", why: "the console screen must use 32-bit colour" } }
+    (w, h, stride / 4)
+}
+
+pub fn console(mut show: Show, w: u64, h: u64, stride: u64, home: i32, idle: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Glue } fails { std.sys.IoError, std.os.Errno } {
+    let glass = Glue.glass()?
+    Glue.console()?
+    Glue.picture(1)
+    let here = false
+    let left: i64 = -1
+    let beat: i64 = 0
+    while Glue.stopping() == 0 {
+        Glue.courtesy()
+        let summoned = called()
+        let vt = active()
+        if vt != home {
+            if here {
+                here = false
+                left = unix().to_i64()
+            }
+            report(mut show, "away")?
+            let settled = Glue.quiet(vt) >= idle && (left < 0 || unix().to_i64() - left >= idle)
+            if wanted() && (summoned || settled) { activate(home) } else { std.sys.Clock.sleep(std.time.millis(250)) }
+            continue
+        }
+        if !wanted() {
+            here = false
+            left = -1
+            report(mut show, "hidden")?
+            activate(LOGIN)
+            continue
+        }
+        let now = unix()
+        if !here {
+            here = true
+            Glue.wake(glass)
+            lull.settle(mut show.stage, now)
+        }
+        beat = (unix() * lull.RATE).floor().to_i64()
+        let from = lull.tick(mut show.stage, beat.to_f64() / lull.RATE)
+        blit(glass, show.stage, w, h, stride, from, 0)?
+        report(mut show, "playing")?
+        if Glue.key(until(beat + 1)) == 1 {
+            here = false
+            left = unix().to_i64()
+            activate(LOGIN)
+        }
+    }
+    if active() == home { activate(LOGIN) }
+    Glue.picture(0)
+}
+
+pub fn until(beat: i64) -> i32 needs { std.sys.Clock } {
+    let ms = ((beat.to_f64() / lull.RATE - unix()) * 1000.0).ceil()
+    if ms < 0.0 { 0 } else if ms > 1000.0 { 1000 } else { ms.to_i32() }
+}

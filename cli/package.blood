@@ -3,6 +3,7 @@ Package {
     entry: "lull.cli.main"
     deps: [
         Dep { name: "lull", caps: [.Scheduler] }
+        Dep { name: "lull.host", caps: [.Scheduler, .Clock, .Fs, .Env, .Stdio], allow_ffi: true }
         Dep { name: "image", source: .Blood }
     ]
 }

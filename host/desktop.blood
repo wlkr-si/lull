@@ -1,0 +1,226 @@
+namespace lull.host
+
+const REGISTRY: u32 = 2
+const HELLO: u32 = 3
+const COMPOSITOR: u32 = 4
+const MEMORY: u32 = 5
+const SHELL: u32 = 6
+const SURFACE: u32 = 7
+const NOTHING: u32 = 8
+const LAYER: u32 = 9
+const POOL: u32 = 10
+const SOLID: u32 = 14
+const DONE: u32 = 15
+const PAGES: u64 = 3
+
+struct Desk {
+    sock: i32
+    out: Vec<u32>
+    held: Vec<u8>
+    names: [u32; 3]
+    greeted: bool
+    w: u64
+    h: u64
+    fresh: bool
+    closed: bool
+    free: [bool; 3]
+    ready: bool
+    trouble: str
+}
+
+@overflow(wrap)
+priv fn say(mut d: Desk, object: u32, op: u32, words: [u32]) {
+    d.out.push(object)
+    d.out.push(((words.len().to_u32() * 4 + 8) << 16) | op)
+    for x in words { d.out.push(x) }
+}
+
+priv fn text(mut words: Vec<u32>, s: str) {
+    let b = std.bytes.of_str(s)
+    let n = b.len() + 1
+    words.push(n.to_u32())
+    for i in 0..(n + 3) / 4 {
+        let x: u32 = 0
+        for k in 0..4 { if i * 4 + k < b.len() { x = x | (b[i * 4 + k].to_u32() << (k * 8).to_u32()) } }
+        words.push(x)
+    }
+}
+
+priv fn flush(mut d: Desk, gift: i32) needs { Glue } fails { Refused, std.os.Errno } {
+    if d.out.len() == 0 { return }
+    let sent = try {
+        Glue.send(d.sock, d.out.view_of(), gift)?
+        true
+    } catch { std.os.Errno { .. } => false }
+    if !sent {
+        listen(mut d, 100)?
+        complain(d)?
+        fail Refused { code: "failed", why: "the desktop hung up" }
+    }
+    d.out.clear()
+}
+
+priv fn word(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
+
+priv fn listen(mut d: Desk, ms: i32) needs { Glue } fails { std.os.Errno } {
+    if Glue.wait(d.sock, ms) != 1 { return }
+    let more: Vec<u8> = Vec.filled(16384, 0)
+    let got = Glue.receive(d.sock, mut more)?
+    for i in 0..got.to_u64() { d.held.push(more[i]) }
+    let at: u64 = 0
+    while at + 8 <= d.held.len() {
+        let object = word(d.held.view_of(), at)
+        let head = word(d.held.view_of(), at + 4)
+        let size = (head >> 16).to_u64()
+        if size < 8 || at + size > d.held.len() { break }
+        let body: Vec<u8> = []
+        for i in at + 8..at + size { body.push(d.held[i]) }
+        hear(mut d, object, head & 65535, body.view_of())
+        at += size
+    }
+    let rest: Vec<u8> = []
+    for i in at..d.held.len() { rest.push(d.held[i]) }
+    d.held = move rest
+}
+
+priv fn hear(mut d: Desk, object: u32, op: u32, b: [u8]) {
+    if object == 1 && op == 0 {
+        d.trouble = std.text.from_utf8_lossy(b[12..b.len()])
+        d.closed = true
+    } else if object == 1 && op == 1 {
+        if word(b, 0) == DONE { d.ready = true }
+    } else if object == REGISTRY && op == 0 {
+        let n = word(b, 4).to_u64()
+        let name = std.text.from_utf8_lossy(b[8..8 + n - 1])
+        if name == "wl_compositor" { d.names[0] = word(b, 0) }
+        if name == "wl_shm" { d.names[1] = word(b, 0) }
+        if name == "zwlr_layer_shell_v1" { d.names[2] = word(b, 0) }
+    } else if object == HELLO && op == 0 {
+        d.greeted = true
+    } else if object == LAYER && op == 0 {
+        say(mut d, LAYER, 6, [word(b, 0)])
+        let w = word(b, 4).to_u64()
+        let h = word(b, 8).to_u64()
+        if w != d.w || h != d.h { d.fresh = true }
+        d.w = w
+        d.h = h
+    } else if object == LAYER && op == 1 {
+        d.closed = true
+    } else if object > POOL && object <= POOL + PAGES.to_u32() && op == 0 { d.free[(object - POOL - 1).to_u64()] = true }
+}
+
+priv fn bind(mut d: Desk, which: u64, interface: str, version: u32, id: u32) {
+    let words: Vec<u32> = [d.names[which]]
+    text(mut words, interface)
+    words.push(version)
+    words.push(id)
+    say(mut d, REGISTRY, 0, words.view_of())
+}
+
+priv fn door() -> str needs { std.sys.Env } fails { Refused } {
+    let name = std.os.env("WAYLAND_DISPLAY") ?? "wayland-0"
+    if name.starts_with("/") { return name }
+    let dir = std.os.env("XDG_RUNTIME_DIR") ?? ""
+    if dir == "" { fail Refused { code: "refused", why: "no desktop here; XDG_RUNTIME_DIR isn't set" } }
+    "$dir/$name"
+}
+
+priv fn call(path: str) -> i32 needs { Glue } fails { std.os.Errno, std.Malformed } {
+    provide { std.mem.Arena } { Glue.connect(std.ffi.CStr.from_str(path)?)? }
+}
+
+pub struct Settings { pub side: str, pub gap: u64, pub place: lull.Place }
+
+pub fn make(settings: Settings, screen: str, w: u64, h: u64) -> Show needs { std.sys.Clock } {
+    let two = (w * 2 + settings.gap).to_f32()
+    let (left, full) = if settings.side == "left" { (0.0f32, two) } else if settings.side == "right" { ((w + settings.gap).to_f32(), two) } else { (0.0f32, w.to_f32()) }
+    Show { stage: lull.Stage.new(w, h, left, full, settings.place, unix()), side: settings.side.clone(), screen: screen.clone(), said: "" }
+}
+
+pub fn desktop(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Glue } fails { std.sys.IoError, std.os.Errno, std.Malformed, Refused } {
+    let d = Desk {
+        sock: call(door()?)?, out: [], held: [], names: [0; 3], greeted: false, w: 0, h: 0, fresh: false, closed: false,
+        free: [true; 3], ready: true, trouble: "",
+    }
+    say(mut d, 1, 1, [REGISTRY])
+    say(mut d, 1, 0, [HELLO])
+    flush(mut d, -1)?
+    while !d.greeted && !d.closed && Glue.stopping() == 0 { listen(mut d, 1000)? }
+    if d.names[0] == 0 || d.names[1] == 0 || d.names[2] == 0 { fail Refused { code: "refused", why: "this desktop can't show overlays" } }
+    bind(mut d, 0, "wl_compositor", 4, COMPOSITOR)
+    bind(mut d, 1, "wl_shm", 1, MEMORY)
+    bind(mut d, 2, "zwlr_layer_shell_v1", 1, SHELL)
+    say(mut d, COMPOSITOR, 0, [SURFACE])
+    say(mut d, COMPOSITOR, 1, [NOTHING])
+    say(mut d, SURFACE, 5, [NOTHING])
+    let words: Vec<u32> = [LAYER, SURFACE, 0, 3]
+    text(mut words, "lull")
+    say(mut d, SHELL, 0, words.view_of())
+    say(mut d, LAYER, 1, [15])
+    say(mut d, LAYER, 2, [0xFFFFFFFF])
+    say(mut d, LAYER, 4, [0])
+    say(mut d, SURFACE, 6, [])
+    flush(mut d, -1)?
+    while !d.fresh && !d.closed && Glue.stopping() == 0 { listen(mut d, 1000)? }
+    if d.closed || Glue.stopping() != 0 { return complain(d)? }
+    let w = d.w
+    let h = d.h
+    d.fresh = false
+    let one = w * h * 4
+    let pool = Glue.pool(one * PAGES)?
+    say(mut d, MEMORY, 0, [POOL, (one * PAGES).to_u32()])
+    flush(mut d, pool)?
+    for n in 0..PAGES { say(mut d, POOL, 0, [POOL + 1 + n.to_u32(), (n * one).to_u32(), w.to_u32(), h.to_u32(), (w * 4).to_u32(), 0]) }
+    say(mut d, COMPOSITOR, 1, [SOLID])
+    say(mut d, SOLID, 1, [0, 0, w.to_u32(), h.to_u32()])
+    flush(mut d, -1)?
+    let show = make(settings, "desktop", w, h)
+    let stale: [u64; 3] = [0; 3]
+    let shown = ""
+    let last: i64 = 0
+    let clear: Vec<u32> = []
+    while Glue.stopping() == 0 && !d.closed && !d.fresh {
+        let stage = if wanted() { "playing" } else { "hidden" }
+        if called() { shown = "" }
+        if d.ready && shown == stage { report(mut show, stage)? }
+        let slot = if d.free[0] { 0u64 } else if d.free[1] { 1 } else if d.free[2] { 2 } else { PAGES }
+        let beat = (unix() * lull.RATE).floor().to_i64()
+        let due = shown != stage || (stage == "playing" && beat > last)
+        if !due || !d.ready || slot == PAGES {
+            let nap: i32 = if stage == "hidden" || !d.ready { 250 } else { until(beat + 1) }
+            listen(mut d, nap)?
+            flush(mut d, -1)?
+            continue
+        }
+        let from: u64 = 0
+        if stage == "playing" {
+            if shown != stage {
+                lull.settle(mut show.stage, unix())
+                beat = (unix() * lull.RATE).floor().to_i64()
+            }
+            from = lull.tick(mut show.stage, beat.to_f64() / lull.RATE)
+            if shown != stage { from = 0 }
+            for n in 0..PAGES { if from < stale[n] { stale[n] = from } }
+            blit(pool, show.stage, w, h, w, stale[slot], slot * one)?
+            stale[slot] = h
+        } else {
+            if clear.len() == 0 { clear = Vec.filled(w * h, 0) }
+            Glue.put(pool, clear.view_of(), slot * one)?
+            stale = [0; 3]
+        }
+        say(mut d, SURFACE, 1, [POOL + 1 + slot.to_u32(), 0, 0])
+        say(mut d, SURFACE, 9, [0, from.to_u32(), w.to_u32(), (h - from).to_u32()])
+        say(mut d, SURFACE, 4, [if stage == "playing" { SOLID } else { 0 }])
+        say(mut d, SURFACE, 3, [DONE])
+        say(mut d, SURFACE, 6, [])
+        d.free[slot] = false
+        d.ready = false
+        last = beat
+        shown = stage.clone()
+        flush(mut d, -1)?
+    }
+    if d.fresh { fail Refused { code: "failed", why: "the desktop changed size; starting again" } }
+    complain(d)?
+}
+
+priv fn complain(d: Desk) fails { Refused } { if d.trouble != "" { fail Refused { code: "failed", why: "the desktop closed the picture: ${d.trouble}" } } }

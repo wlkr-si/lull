@@ -11,6 +11,7 @@ pub struct Prop { pub x: f32, pub y: f32, pub kind: u32, pub size: f32, pub seed
 @derive(Copy)
 pub struct Lamp { pub x: f32, pub y: f32, pub r: f32, pub c: simd<f32, 4>, pub day: f32 }
 
+@derive(Copy)
 pub struct World {
     pub w: u64
     pub h: u64
@@ -29,10 +30,7 @@ pub struct World {
     pub night: f32
     pub lit: f32
     pub tilt: f32
-    pub roll: f32
     pub time: f32
-    pub props: Vec<Prop>
-    pub lamps: Vec<Lamp>
     pub snow: f32
     pub fall: f32
     pub flakes: f32
@@ -68,14 +66,13 @@ priv fn peak_y(x: f32, layer: u32) -> f32 {
     830.0 - 250.0 * tent(x / 420.0 + 0.4, 121) - 84.0 * tent(x / 150.0, 122) - 24.0 * tent(x / 48.0, 123)
 }
 
-priv fn mountains(w: World, x: f32, y: f32, layer: u32) -> Ink {
+priv fn mountains(w: World, x: f32, y: f32, layer: u32, side: f32) -> Ink {
     let top = peak_y(x, layer)
     let d = y - top
     if d < -1.5 { return CLEAR }
     let bend = x + (tent(y / 31.0, 131 + layer) - 0.5) * low(d * 0.7, 46.0) + (tent(y / 104.0, 133 + layer) - 0.5) * low(d * 0.9, 120.0)
     let span = 12.0 + d * 0.34
     let slope = (peak_y(bend + span, layer) - peak_y(bend - span, layer)) / (2.0 * span)
-    let side = toward(w, x)
     let lit = smooth(-0.05, 0.05, slope * side + 0.03) * 0.72 + 0.28 * smooth(-0.9, 0.9, slope * side)
     let deep = if layer == 0 { 0.52 } else { 0.30 }
     let rock = if layer == 0 { blend(hex(0x4C5C9A), hex(0x93A2D6), lit) } else { blend(hex(0x33507F), hex(0x6E96B4), lit) }
@@ -89,7 +86,7 @@ priv fn mountains(w: World, x: f32, y: f32, layer: u32) -> Ink {
 }
 
 @inline(always)
-priv fn toward(w: World, x: f32) -> f32 { hold((w.lx - x) / 520.0, -1.0, 1.0) }
+pub fn toward(w: World, x: f32) -> f32 { hold((w.lx - x) / 520.0, -1.0, 1.0) }
 
 priv fn pine(dx: f32, up: f32, tall: f32, seed: f32) -> (f32, f32) {
     let t = up / tall
@@ -107,7 +104,7 @@ priv fn hill_y(x: f32, layer: u32) -> f32 {
     968.0 - 120.0 * (curve(x / 760.0, 161) - 0.35) - 38.0 * curve(x / 250.0, 162)
 }
 
-priv fn forest(w: World, x: f32, y: f32, layer: u32) -> Ink {
+priv fn forest(w: World, x: f32, y: f32, layer: u32, side: f32) -> Ink {
     let gap: f32 = if layer == 0 { 27.0 } else { 58.0 }
     let most: f32 = if layer == 0 { 104.0 } else { 225.0 }
     let top = hill_y(x, layer)
@@ -116,7 +113,6 @@ priv fn forest(w: World, x: f32, y: f32, layer: u32) -> Ink {
     let dark = if layer == 0 { hex(0x2C6B74) } else { hex(0x1C5560) }
     let mid = if layer == 0 { hex(0x4DA58C) } else { hex(0x349073) }
     let light = if layer == 0 { hex(0x9BD9A0) } else { hex(0x86D184) }
-    let side = toward(w, x)
     let i0 = (x / gap).floor()
     let best = CLEAR
     for row in 0..2 {
@@ -153,7 +149,7 @@ priv fn forest(w: World, x: f32, y: f32, layer: u32) -> Ink {
     best
 }
 
-priv fn cloud(w: World, x: f32, y: f32, layer: u32) -> Ink {
+priv fn cloud(w: World, x: f32, y: f32, layer: u32, side: f32) -> Ink {
     let gap: f32 = if layer == 0 { 760.0 } else { 1180.0 }
     let size: f32 = if layer == 0 { 0.62 } else { 1.0 }
     let i0 = (x / gap).floor()
@@ -180,7 +176,7 @@ priv fn cloud(w: World, x: f32, y: f32, layer: u32) -> Ink {
             let base = y - cy - 5.0 * noise(x / 40.0, 2.0, 187)
             let a = cut(d, 3.0) * cut(base, 5.0)
             if a > 0.0 {
-                let g = 0.5 - 0.5 * dy / r + 0.20 * dx / r * toward(w, x)
+                let g = 0.5 - 0.5 * dy / r + 0.20 * dx / r * side
                 tone = if best <= 0.0 { g } else { mix(tone, high(tone, g), smooth(0.0, 26.0 * size, -d)) }
                 best = high(best, a)
             }
@@ -193,7 +189,7 @@ priv fn cloud(w: World, x: f32, y: f32, layer: u32) -> Ink {
     Ink { c: blend(shade, blend(shade, lit, mix(0.55, 0.92, w.sun)), step), a: best * (if layer == 0 { 0.80 } else { 0.94 }) }
 }
 
-priv fn heaven(w: World, x: f32, y: f32) -> simd<f32, 4> {
+pub fn heaven(w: World, x: f32, y: f32) -> simd<f32, 4> {
     let t = hold(y / 800.0, 0.0, 1.0)
     let sky = if t < 0.55 { blend(w.tone.top, w.tone.mid, smooth(0.0, 0.55, t)) } else { blend(w.tone.mid, w.tone.low, smooth(0.52, 1.0, t)) }
     if w.night > 0.02 {
@@ -248,13 +244,12 @@ priv fn cave(x: f32, y: f32, deep: f32) -> f32 {
     (wide * smooth(46.0, 92.0, deep) - a) * 900.0
 }
 
-const POOL: f32 = 1364.0
+pub const POOL: f32 = 1364.0
+pub const WATER: f32 = 0.99609375
 
-pub fn furnish(mut w: World) {
-    let from = w.left + w.roll - 500.0
-    let to = from + w.w.to_f32() / w.unit + 1000.0
-    let props: Vec<Prop> = []
-    let lamps: Vec<Lamp> = []
+pub fn furnish(from: f32, to: f32, mut props: Vec<Prop>, mut lamps: Vec<Lamp>) {
+    props.clear()
+    lamps.clear()
     let i = (from / 190.0).floor()
     while i * 190.0 < to {
         let id = i.to_i64()
@@ -298,13 +293,11 @@ pub fn furnish(mut w: World) {
         }
         j += 1.0
     }
-    w.props = move props
-    w.lamps = move lamps
 }
 
-priv fn shine(w: World, x: f32, y: f32) -> simd<f32, 4> {
+pub fn shine(lamps: [Lamp], night: f32, x: f32, y: f32) -> simd<f32, 4> {
     let sum = four(0.0)
-    for l in w.lamps {
+    for l in lamps {
         let dx = (x - l.x).abs()
         if dx > l.r { continue }
         let dy = (y - l.y).abs()
@@ -312,19 +305,17 @@ priv fn shine(w: World, x: f32, y: f32) -> simd<f32, 4> {
         let q = (dx * dx + dy * dy).sqrt() / l.r
         if q >= 1.0 { continue }
         let f = (1.0 - q) * (1.0 - q)
-        sum = sum + l.c * four(f * mix(w.night, 1.0, l.day))
+        sum = sum + l.c * four(f * mix(night, 1.0, l.day))
     }
     sum
 }
 
-priv fn bright_tree(w: World, x: f32, y: f32, p: Prop) -> Ink {
+priv fn bright_tree(w: World, x: f32, y: f32, p: Prop, side: f32) -> Ink {
     let k = p.size
     let dx = x - p.x
     let up = p.y - y
     if dx.abs() > 150.0 * k || up < -8.0 || up > 330.0 * k { return CLEAR }
     let s = p.seed.to_i64() * 32
-    let side = toward(w, x)
-    let sway = 2.2 * (w.time * 0.7 + p.x * 0.01).sin() * hold(up / (200.0 * k), 0.0, 1.4)
     let found: f32 = 0.0
     let tone: f32 = 0.0
     for n in 0..13 {
@@ -332,7 +323,7 @@ priv fn bright_tree(w: World, x: f32, y: f32, p: Prop) -> Ink {
         let ring = n.to_f32() / 13.0
         let turn = ring * 6.2832 * 2.0 + hash(id, 231)
         let out = if n < 7 { 1.0 } else { 0.48 }
-        let bx = turn.cos() * 76.0 * k * out + sway
+        let bx = turn.cos() * 76.0 * k * out
         let by = 206.0 * k + turn.sin() * 52.0 * k * out + (if n >= 7 { 14.0 * k } else { 0.0 })
         let r = (36.0 + 20.0 * hash(id, 232)) * k
         let ex = dx - bx
@@ -360,7 +351,7 @@ priv fn bright_tree(w: World, x: f32, y: f32, p: Prop) -> Ink {
     }
     if up < 200.0 * k {
         let t = up / (200.0 * k)
-        let lean = (hash(s, 236) - 0.5) * 34.0 * k * t * t + sway * t
+        let lean = (hash(s, 236) - 0.5) * 34.0 * k * t * t
         let wide = k * (9.0 + 15.0 * (1.0 - t).pow(6.0) + 3.0 * (1.0 - t))
         let e = dx - lean
         let a = cut(e.abs() - wide, 1.8)
@@ -382,18 +373,13 @@ priv fn roof_of(seed: u32) -> (simd<f32, 4>, simd<f32, 4>) {
     }
 }
 
-priv fn mill(w: World, x: f32, y: f32, p: Prop) -> Ink {
-    let dx = x - p.x
-    let up = p.y - y
-    if dx.abs() > 160.0 || up < -10.0 || up > 400.0 { return CLEAR }
-    let side = toward(w, x)
-    let ry = up - 246.0
-    let r = (dx * dx + ry * ry).sqrt()
-    if r < 9.0 { return Ink { c: hex(0x6B4238) * w.tone.wash, a: cut(r - 8.0, 1.8) } }
-    if r < 146.0 {
-        let (sn, cs) = (w.time * 0.42 + p.x).sin_cos()
+pub fn sails(w: World, dx: f32, ry: f32, sn: f32, cs: f32) -> Ink {
+    let r = dx * dx + ry * ry
+    if r < 81.0 { return Ink { c: hex(0x6B4238) * w.tone.wash, a: cut(r.sqrt() - 8.0, 1.8) } }
+    if r < 21316.0 {
         let u = dx * cs + ry * sn
         let v = ry * cs - dx * sn
+        if u.abs() > 27.0 && v.abs() > 27.0 { return CLEAR }
         for _ in 0..4 {
             if u > 4.0 && u < 144.0 {
                 let spar = v.abs() - 2.6
@@ -410,6 +396,13 @@ priv fn mill(w: World, x: f32, y: f32, p: Prop) -> Ink {
             v = turn
         }
     }
+    CLEAR
+}
+
+priv fn mill(w: World, x: f32, y: f32, p: Prop, side: f32) -> Ink {
+    let dx = x - p.x
+    let up = p.y - y
+    if dx.abs() > 160.0 || up < -10.0 || up > 400.0 { return CLEAR }
     let (dark, light) = roof_of(p.seed)
     if up >= 218.0 && up < 276.0 {
         let q = ((dx / 45.0) * (dx / 45.0) + ((up - 218.0) / 56.0) * ((up - 218.0) / 56.0)).sqrt()
@@ -436,28 +429,13 @@ priv fn mill(w: World, x: f32, y: f32, p: Prop) -> Ink {
     CLEAR
 }
 
-priv fn smoke(w: World, dx: f32, up: f32, seed: f32) -> Ink {
-    let thick: f32 = 0.0
-    for n in 0..6 {
-        let ahead = w.time * 0.075 + n.to_f32() / 6.0 + seed
-        let t = ahead - ahead.floor()
-        let ex = dx - 51.0 - t * t * 62.0 - 7.0 * (t * 7.0 + n.to_f32()).sin()
-        let ey = up - 178.0 - t * 150.0
-        let r = 6.0 + 21.0 * t
-        thick = high(thick, cut((ex * ex + ey * ey).sqrt() - r, 5.0) * (1.0 - t) * smooth(0.0, 0.08, t))
-    }
-    Ink { c: blend(w.tone.haze, blend(w.tone.key, hex(0xFFFFFF), 0.4), 0.42), a: thick * 0.62 }
-}
-
-priv fn cottage(w: World, x: f32, y: f32, p: Prop) -> Ink {
-    if p.seed >= 256 { return mill(w, x, y, p) }
+priv fn cottage(w: World, x: f32, y: f32, p: Prop, turned: f32) -> Ink {
+    if p.seed >= 256 { return mill(w, x, y, p, turned) }
     let flip: f32 = if (p.seed & 1) == 1 { -1.0 } else { 1.0 }
     let dx = (x - p.x) * flip
     let up = p.y - y
-    if dx.abs() > 150.0 || up < -10.0 || up > 370.0 { return CLEAR }
-    if up > 176.0 { return smoke(w, dx, up, p.seed.to_f32() * 0.37) }
-    if dx.abs() > 118.0 { return CLEAR }
-    let side = toward(w, x) * flip
+    if dx.abs() > 118.0 || up < -10.0 || up > 176.0 { return CLEAR }
+    let side = turned * flip
     let (dark, light) = roof_of(p.seed)
     let roof = 162.0 - dx.abs() * 0.92 + 5.0 * (dx / 26.0).cos()
     let eave = roof - 27.0
@@ -544,7 +522,7 @@ priv fn cap(x: f32, y: f32, p: Prop) -> Ink {
     best
 }
 
-priv fn earth(w: World, x: f32, y: f32) -> Ink {
+priv fn earth(w: World, lamps: [Lamp], x: f32, y: f32) -> Ink {
     let top = ground_y(x)
     let d = y - top
     let blade = (x / 5.0).floor()
@@ -553,7 +531,7 @@ priv fn earth(w: World, x: f32, y: f32) -> Ink {
     let fx = (x / 5.0 - blade - 0.5).abs() * 2.0
     let reach = tall * (1.0 - fx)
     if d < -reach { return CLEAR }
-    let glow = shine(w, x, y)
+    let glow = shine(lamps, w.night, x, y)
     let drip = 24.0 + 13.0 * curve(x / 17.0, 273) + 9.0 * curve(x / 6.5, 274)
     if d < drip {
         let t = hold((d + 12.0) / (drip + 12.0), 0.0, 1.0)
@@ -568,16 +546,15 @@ priv fn earth(w: World, x: f32, y: f32) -> Ink {
     let dim = mix(1.0, 0.46, smooth(30.0, 330.0, d))
     let sunny = blend(four(1.0), w.tone.wash, 0.88) * four(dim)
     if hole > 0.0 {
-        let under = y - POOL - 1.6 * (x / 23.0 + w.time * 1.1).sin()
+        let under = y - POOL - 1.6 * (x / 23.0).sin()
         if under > 0.0 {
-            let streak = smooth(0.62, 0.80, noise(x / 46.0 + w.time * 0.16, y / 6.0, 283))
-            let c = blend(blend(hex(0x38D2E4), hex(0x122A6A), smooth(0.0, 74.0, under)), hex(0x9CF6FF), 0.30 * streak * smooth(70.0, 0.0, under))
-            return Ink { c: screen(blend(c, hex(0xD6FFFF), cut(under - 2.0, 1.6)), glow * four(0.30)), a: 1.0 }
+            let c = blend(hex(0x38D2E4), hex(0x122A6A), smooth(0.0, 74.0, under))
+            return Ink { c: screen(blend(c, hex(0xD6FFFF), cut(under - 2.0, 1.6)), glow * four(0.30)), a: WATER }
         }
         let wall = blend(hex(0x1C1A3E), hex(0x2B2756), smooth(0.42, 0.58, noise(x / 26.0, y / 20.0, 281)))
         let rim = smooth(26.0, 0.0, hole)
         let c = blend(wall, hex(0x0E0D26), rim * 0.75) * four(0.72)
-        let bounce = hex(0x2FB8E0) * four(0.34 * smooth(-150.0, 0.0, under) * (0.8 + 0.2 * noise(x / 30.0, y / 40.0 + w.time * 0.5, 284)))
+        let bounce = hex(0x2FB8E0) * four(0.34 * smooth(-150.0, 0.0, under) * (0.8 + 0.2 * noise(x / 30.0, y / 40.0, 284)))
         return Ink { c: screen(screen(c, glow * four(0.42)), bounce), a: 1.0 }
     }
     let gx = (x / 46.0).floor()
@@ -626,21 +603,21 @@ priv fn front(w: World, x: f32, y: f32) -> Ink {
         let up = 1452.0 - y
         if up > tall || up < 0.0 { continue }
         let t = up / tall
-        let bend = (hash(id, 313) - 0.5) * 190.0 * t * t + 5.0 * (w.time * 0.6 + i).sin() * t
+        let bend = (hash(id, 313) - 0.5) * 190.0 * t * t
         let cx = (i + hash(id, 314)) * 30.0 + bend
         best = high(best, cut((x - cx).abs() - 13.0 * (1.0 - t).pow(0.7), 7.0))
     }
     Ink { c: blend(hex(0x0C1230), w.tone.haze, 0.07) , a: best * 0.97 }
 }
 
-priv fn isle(w: World, x: f32, y: f32) -> Ink {
+priv fn isle(w: World, x: f32, y: f32, side: f32) -> Ink {
     if y > 760.0 || y < 130.0 { return CLEAR }
     let gap: f32 = 1900.0
     let i = (x / gap).floor()
     let id = i.to_i64()
     let half = 120.0 + 90.0 * hash(id, 321)
     let cx = (i + 0.3 + 0.4 * hash(id, 322)) * gap
-    let cy = 420.0 + 90.0 * hash(id, 323) + 5.0 * (w.time * 0.23 + i * 2.0).sin()
+    let cy = 420.0 + 90.0 * hash(id, 323)
     let u = (x - cx) / half
     if u.abs() > 1.4 { return CLEAR }
     let top = cy + 9.0 * u * u - 5.0 * curve((x - cx) / 38.0 + 50.0, 324)
@@ -654,13 +631,13 @@ priv fn isle(w: World, x: f32, y: f32) -> Ink {
         }
         let e = high(-d, d - hang)
         if e < 1.0 {
-            let bend = x + (noise(x / 22.0, y / 30.0, 327) - 0.5) * 34.0
-            let lit = smooth(0.40, 0.60, tent((bend - cx) / 27.0 + 70.0, 325 + (id & 7).to_u32()) + 0.24 * toward(w, x) - 0.14)
+            let bend = x + (noise(x / 30.0, y / 44.0, 327) - 0.5) * 16.0
+            let lit = smooth(0.34, 0.66, tent((bend - cx) / 27.0 + 70.0, 325 + (id & 7).to_u32()) + 0.24 * side - 0.14)
             let c = blend(hex(0x4A3A6E), hex(0xA88BA6), lit) * w.tone.wash
             return Ink { c: blend(c, w.tone.haze, fog + 0.25 * smooth(0.0, half, d)), a: cut(e, 1.6) }
         }
     }
-    let grown = bright_tree(w, x, y, Prop { x: cx - half * 0.28, y: cy + 5.0, kind: 1, size: 0.50, seed: 40 + (id & 63).to_u32() })
+    let grown = bright_tree(w, x, y, Prop { x: cx - half * 0.28, y: cy + 5.0, kind: 1, size: 0.50, seed: 40 + (id & 63).to_u32() }, side)
     if grown.a > 0.0 { return Ink { c: blend(grown.c, w.tone.haze, fog * 0.7), a: grown.a } }
     let fx = x - cx - half * 0.60
     let fall = y - cy - 4.0
@@ -673,68 +650,6 @@ priv fn isle(w: World, x: f32, y: f32) -> Ink {
     CLEAR
 }
 
-priv fn spot(w: World, mut frame: [u32], x: f32, y: f32, size: f32, halo: f32, hue: simd<f32, 4>, power: f32) {
-    let px = (x - w.left) * w.unit
-    let py = y * w.unit
-    let reach = ((size + halo * 4.6) * w.unit + 1.0).ceil().to_i64()
-    for b in -reach..reach + 1 {
-        for a in -reach..reach + 1 {
-            let gx = px.floor().to_i64() + a
-            let gy = py.floor().to_i64() + b
-            if gx < 0 || gy < 0 || gx >= w.w.to_i64() || gy >= w.h.to_i64() { continue }
-            let dx = gx.to_f32() + 0.5 - px
-            let dy = gy.to_f32() + 0.5 - py
-            let q = (dx * dx + dy * dy).sqrt() / w.unit
-            let core = cut(q - size, 1.6)
-            let glow = if halo > 0.0 { 0.50 * (-q / halo).exp() } else { 0.0 }
-            if core + glow < 0.01 { continue }
-            let at = gy.to_u64() * w.w + gx.to_u64()
-            let was = unpack(frame[at])
-            let lit = screen(was, hue * four(low(glow, 1.0) * power))
-            frame[at] = pack(blend(lit, hue, core * power), 0.5, 255)
-        }
-    }
-}
-
-pub fn motes(w: World, mut frame: [u32]) {
-    let wide = w.w.to_f32() / w.unit
-    let from = ((w.left + w.roll) / 96.0).floor()
-    let n: f32 = 0.0
-    while n * 96.0 < wide + 192.0 {
-        let i = from + n - 1.0
-        n += 1.0
-        let id = i.to_i64()
-        let slow = 0.16 + 0.22 * hash(id, 332)
-        let phase = hash(id, 333) * 90.0
-        let sway = 46.0 * (w.time * slow + phase).sin() + 17.0 * (w.time * slow * 2.7 + phase).cos()
-        let x = (i + hash(id, 334)) * 96.0 + sway
-        if hash(id, 331) > 0.24 && w.snow < 0.5 {
-            let y = ground_y(x) - 26.0 - 150.0 * hash(id, 335) + 24.0 * (w.time * slow * 1.6 + phase * 2.0).sin()
-            let pulse = smooth(-0.3, 0.8, (w.time * (0.9 + slow) + phase * 3.0).sin())
-            spot(w, mut frame, x - w.roll, y, 2.2, 5.4, blend(hex(0xFFF6D0), hex(0xDCFF6A), w.night), mix(0.12, 1.0, w.night) * pulse)
-        }
-        if w.fall > 0.2 {
-            let ahead = w.time * (0.05 + 0.03 * slow) + hash(id, 336)
-            let t = ahead - ahead.floor()
-            let y = mix(700.0, ground_y(x) - 4.0, t)
-            let hue = blend(hex(0xE2583A), hex(0xFFC04A), hash(id, 337)) * blend(four(1.0), w.tone.wash, 0.8)
-            spot(w, mut frame, x - w.roll, y, 3.4, 0.0, hue, smooth(0.0, 0.08, t) * smooth(1.0, 0.94, t))
-        }
-        if w.flakes > 0.02 {
-            for k in 0..14 {
-                let kid = id * 16 + k.to_i64()
-                let size = 1.3 + 2.4 * hash(kid, 341) * hash(kid, 342)
-                let deep = 0.45 + 0.26 * size
-                let ahead = w.time * 0.020 * deep + hash(kid, 343)
-                let y = (ahead - ahead.floor()) * 1080.0
-                let fx = (from * 96.0 - w.roll) + (n - 2.0 + hash(kid, 344)) * 96.0 + 20.0 * (w.time * 0.5 * deep + phase + k.to_f32()).sin()
-                if y > ground_y(fx + w.roll) - 2.0 { continue }
-                spot(w, mut frame, fx, y, size, 0.0, blend(hex(0xFFFFFF), w.tone.key, 0.35) * four(mix(0.72, 1.0, w.sun)), 0.80 * w.flakes)
-            }
-        }
-    }
-}
-
 @inline(always)
 priv fn lay(under: Ink, over: Ink) -> Ink {
     if over.a >= 1.0 || under.a <= 0.0 { return over }
@@ -743,58 +658,89 @@ priv fn lay(under: Ink, over: Ink) -> Ink {
     Ink { c: blend(under.c, over.c, over.a / a), a }
 }
 
-pub fn point(w: World, px: f32, py: f32) -> (simd<f32, 4>, f32) {
-    let x = w.left + px / w.unit
-    let y = py / w.unit
-    let main = CLEAR
-    if y > 520.0 {
-        main = earth(w, x + w.roll, y)
-        if main.a < 1.0 || y < ground_y(x + w.roll) + 12.0 {
-            let props = CLEAR
-            for p in w.props {
-                if p.kind > 3 || (p.x - x - w.roll).abs() > 190.0 { continue }
-                let ink = if p.kind == 1 { bright_tree(w, x + w.roll, y, p) } else if p.kind == 2 { cottage(w, x + w.roll, y, p) } else { post(w, x + w.roll, y, p) }
-                if ink.a > 0.0 { props = lay(props, ink) }
-            }
-            if props.a > 0.0 {
-                let lit = shine(w, x + w.roll, y)
-                let warm = props.c * (four(1.0) + lit * four(1.7))
-                props = Ink { c: warm / (four(1.0) + lit * four(0.55)), a: props.a }
-            }
-            main = if main.a >= 1.0 { main } else { lay(props, main) }
-        } else {
-            for p in w.props {
-                if p.kind < 4 || (p.x - x - w.roll).abs() > 60.0 { continue }
-                let ink = if p.kind == 4 { gem(x + w.roll, y, p) } else { cap(x + w.roll, y, p) }
-                if ink.a > 0.0 { main = lay(main, ink) }
-            }
+priv fn ground(w: World, props: [Prop], lamps: [Lamp], x: f32, y: f32, side: f32) -> Ink {
+    let main = earth(w, lamps, x, y)
+    if main.a < 0.99 {
+        let made = CLEAR
+        for p in props {
+            if p.kind > 3 { continue }
+            let ink = if p.kind == 1 { bright_tree(w, x, y, p, side) } else if p.kind == 2 { cottage(w, x, y, p, side) } else { post(w, x, y, p) }
+            if ink.a > 0.0 { made = lay(made, ink) }
+        }
+        if made.a > 0.0 {
+            let lit = shine(lamps, w.night, x, y)
+            made = Ink { c: made.c * (four(1.0) + lit * four(1.7)) / (four(1.0) + lit * four(0.55)), a: made.a }
+        }
+        main = lay(made, main)
+    } else {
+        for p in props {
+            if p.kind < 4 { continue }
+            let ink = if p.kind == 4 { gem(x, y, p) } else { cap(x, y, p) }
+            if ink.a > 0.0 { main = lay(main, ink) }
         }
     }
-    let out = main.c
-    let open: f32 = 0.0
-    if main.a < 1.0 {
-        let stack = forest(w, x + w.roll * 0.45 + 900.0, y, 1)
-        if stack.a < 1.0 { stack = lay(forest(w, x + w.roll * 0.25 + 300.0, y, 0), stack) }
-        if stack.a < 1.0 { stack = lay(isle(w, x + w.roll * 0.17, y), stack) }
-        if stack.a < 1.0 { stack = lay(mountains(w, x + w.roll * 0.12, y, 1), stack) }
-        if stack.a < 1.0 { stack = lay(mountains(w, x + w.roll * 0.06 + 700.0, y, 0), stack) }
-        if stack.a < 1.0 {
-            let c0 = cloud(w, x + w.roll * 0.03 + w.time * 1.5, y, 0)
-            let c1 = cloud(w, x + w.roll * 0.05 + w.time * 2.6 + 400.0, y, 1)
-            let up = blend(blend(heaven(w, x, y), c0.c, c0.a), c1.c, c1.a)
-            open = (1.0 - stack.a) * (1.0 - main.a) * (1.0 - 0.55 * high(c0.a, c1.a))
-            stack = lay(Ink { c: up, a: 1.0 }, stack)
-        }
-        out = lay(stack, main).c
+    if main.a == WATER { return main }
+    let halo = four(0.0)
+    for l in lamps {
+        let dx = x - l.x
+        let dy = y - l.y
+        let reach = l.r * (if l.day > 0.5 { 0.62 } else { 0.50 })
+        let q = (dx * dx + dy * dy).sqrt() / reach
+        if q < 1.0 { halo = halo + l.c * four((1.0 - q) * (1.0 - q) * 0.40 * mix(w.night, 0.8, l.day)) }
     }
-    if y > 1000.0 {
-        let f = front(w, x + w.roll * 1.7, y)
-        if f.a > 0.0 { out = blend(out, f.c, f.a) }
-    }
-    (out, open)
+    halo = std.simd.f32x4.min(halo, four(0.8))
+    let a = 1.0 - (1.0 - main.a) * (1.0 - luma(halo))
+    if a <= 0.0 { return CLEAR }
+    Ink { c: std.simd.f32x4.min((halo + (four(1.0) - halo) * main.c * four(main.a)) / four(a), four(1.0)), a }
 }
 
-pub fn World.new(w: u64, h: u64, left: f32, full: f32, place: Place, unix: f64, roll: f32, beat: f64) -> World {
+pub const LAYERS: u64 = 9
+pub const GROUND: u64 = 7
+
+pub fn ink(w: World, props: [Prop], lamps: [Lamp], layer: u64, x: f32, y: f32, side: f32) -> Ink {
+    match layer {
+        0 => cloud(w, x, y, 0, side),
+        1 => cloud(w, x, y, 1, side),
+        2 => mountains(w, x, y, 0, side),
+        3 => mountains(w, x, y, 1, side),
+        4 => isle(w, x, y, side),
+        5 => forest(w, x, y, 0, side),
+        6 => forest(w, x, y, 1, side),
+        7 => ground(w, props, lamps, x, y, side),
+        _ => front(w, x, y),
+    }
+}
+
+@derive(Copy)
+pub struct Span { pub top: f32, pub end: f32, pub pace: f32, pub shift: f32, pub wind: f32 }
+
+pub fn span(layer: u64) -> Span {
+    match layer {
+        0 => Span { top: 224.0, end: 616.0, pace: 0.03, shift: 0.0, wind: 1.5 },
+        1 => Span { top: 0.0, end: 400.0, pace: 0.05, shift: 400.0, wind: 2.6 },
+        2 => Span { top: 296.0, end: 848.0, pace: 0.06, shift: 700.0, wind: 0.0 },
+        3 => Span { top: 456.0, end: 960.0, pace: 0.12, shift: 0.0, wind: 0.0 },
+        4 => Span { top: 128.0, end: 768.0, pace: 0.17, shift: 0.0, wind: 0.0 },
+        5 => Span { top: 624.0, end: 1024.0, pace: 0.25, shift: 300.0, wind: 0.0 },
+        6 => Span { top: 624.0, end: 1120.0, pace: 0.45, shift: 900.0, wind: 0.0 },
+        7 => Span { top: 496.0, end: 1440.0, pace: 1.0, shift: 0.0, wind: 0.0 },
+        _ => Span { top: 1104.0, end: 1440.0, pace: 1.7, shift: 0.0, wind: 0.0 },
+    }
+}
+
+pub fn wander(unix: f64, reach: f64, speed: f64) -> f64 {
+    let turn = unix * speed / (2.0 * reach) * std.f64.TAU
+    (0.5 + (0.99999 * turn.sin()).asin() / (2.0 * 0.99999f64.asin())) * reach
+}
+
+pub fn fall_at(x: f32) -> (f32, f32) {
+    let i = (x / 1900.0).floor()
+    let id = i.to_i64()
+    let half = 120.0 + 90.0 * hash(id, 321)
+    ((i + 0.3 + 0.4 * hash(id, 322)) * 1900.0 + half * 0.60, 420.0 + 90.0 * hash(id, 323))
+}
+
+pub fn World.new(w: u64, h: u64, left: f32, full: f32, place: Place, unix: f64) -> World {
     let unit = h.to_f32() / 1440.0
     let s = heavens(unix, place)
     let centre: f64 = if place.lat < 0.0 { 0.0 } else { 180.0 }
@@ -810,15 +756,13 @@ pub fn World.new(w: u64, h: u64, left: f32, full: f32, place: Place, unix: f64, 
     let alt = s.sun.alt.to_f32()
     let year = season(unix, place)
     let day = alt > -5.0
-    let world = World {
+    World {
         w, h, left: left / unit, full: wide, unit, tone: tone(alt), sx, sy, mx, my,
         lx: if day { sx } else { mx }, ly: if day { sy } else { my }, sun: smooth(-7.0, 6.0, alt), moon: s.lit.to_f32(),
-        night: smooth(3.0, -7.0, alt), lit: s.lit.to_f32(), tilt: s.tilt.to_f32(), roll, time: beat.rem_euclid(43200.0).to_f32(),
-        props: [], lamps: [], snow: year.snow, fall: year.fall,
+        night: smooth(3.0, -7.0, alt), lit: s.lit.to_f32(), tilt: s.tilt.to_f32(), time: unix.rem_euclid(43200.0).to_f32(),
+        snow: year.snow, fall: year.fall,
         flakes: year.snow * smooth(0.44, 0.60, noise((unix / 7200.0).rem_euclid(65536.0).to_f32(), 5.0, 345)),
     }
-    furnish(mut world)
-    world
 }
 
 @derive(Copy)
@@ -833,89 +777,6 @@ pub fn season(unix: f64, place: Place) -> Season {
 }
 
 pub fn arc(alt: f32) -> f32 { if alt < 0.0 { 760.0 - alt * 16.0 } else { 760.0 - 690.0 * (1.0 - (-alt / 38.0).exp()) } }
-
-pub fn draw_rows(w: World, row0: u64, mut out: [u32]) {
-    let wide = w.w
-    for j in 0..out.len() / wide {
-        let y = row0 + j
-        for x in 0..wide {
-            let (c, open) = point(w, x.to_f32() + 0.5, y.to_f32() + 0.5)
-            out[j * wide + x] = pack(c, 0.5, (open * 255.0).to_u32_sat())
-        }
-    }
-}
-
-pub fn beams(w: World, frame: [u32]) -> Vec<f32> {
-    let step: u64 = 8
-    let bw = w.w / step
-    let bh = w.h / step
-    let mask: Vec<f32> = Vec.with_capacity(bw * bh)
-    for j in 0..bh {
-        for i in 0..bw { mask.push((frame[(j * step + 4) * w.w + i * step + 4] >> 24).to_f32() * 0.0039) }
-    }
-    let lx = (w.lx - w.left) * w.unit / step.to_f32()
-    let ly = w.ly * w.unit / step.to_f32()
-    let out: Vec<f32> = Vec.with_capacity(bw * bh)
-    for j in 0..bh {
-        for i in 0..bw {
-            let x = i.to_f32()
-            let y = j.to_f32()
-            let sum: f32 = 0.0
-            for k in 0..40 {
-                let t = (k.to_f32() + grain(i, j)) / 40.0 * 0.96
-                let u = x + (lx - x) * t
-                let v = y + (ly - y) * t
-                if u < 0.0 || v < 0.0 || u >= bw.to_f32() - 1.0 || v >= bh.to_f32() - 1.0 {
-                    sum += if v < 80.0 { 0.7 } else { 0.0 }
-                    continue
-                }
-                sum += mask[index(v) * bw + index(u)]
-            }
-            let dx = (x - lx) / bh.to_f32()
-            let dy = (y - ly) / bh.to_f32()
-            let far = (dx * dx + dy * dy).sqrt()
-            out.push(smooth(0.06, 0.80, sum / 40.0) * (-far * 0.95).exp())
-        }
-    }
-    out
-}
-
-pub fn finish_rows(w: World, rays: [f32], row0: u64, mut out: [u32]) {
-    let wide = w.w
-    let bw = w.w / 8
-    let bh = w.h / 8
-    let power = mix(0.40, 0.60, w.sun) * smooth(980.0, 700.0, w.ly) * mix(w.lit, 1.0, w.sun)
-    for j in 0..out.len() / wide {
-        let y = row0 + j
-        let v = hold((y.to_f32() - 4.0) / 8.0, 0.0, bh.to_f32() - 1.01)
-        let vj = index(v)
-        for x in 0..wide {
-            let u = hold((x.to_f32() - 4.0) / 8.0, 0.0, bw.to_f32() - 1.01)
-            let ui = index(u)
-            let at = vj * bw + ui
-            let fu = u - ui.to_f32()
-            let fv = v - vj.to_f32()
-            let r = mix(mix(rays[at], rays[at + 1], fu), mix(rays[at + bw], rays[at + bw + 1], fu), fv)
-            let wx = w.left + x.to_f32() / w.unit + w.roll
-            let wy = y.to_f32() / w.unit
-            let c = unpack(out[j * wide + x])
-            c = screen(c, w.tone.key * four(r * power))
-            let halo = four(0.0)
-            if wy > 780.0 {
-                for l in w.lamps {
-                    let dx = (wx - l.x).abs()
-                    let dy = (wy - l.y).abs()
-                    let reach = l.r * (if l.day > 0.5 { 0.62 } else { 0.50 })
-                    if dx > reach || dy > reach { continue }
-                    let q = (dx * dx + dy * dy).sqrt() / reach
-                    if q < 1.0 { halo = halo + l.c * four((1.0 - q) * (1.0 - q) * 0.40 * mix(w.night, 0.8, l.day)) }
-                }
-                c = screen(c, std.simd.f32x4.min(halo, four(0.8)))
-            }
-            out[j * wide + x] = pack(c, grain(x, y), 255)
-        }
-    }
-}
 
 pub fn stars(w: World, h: Heavens, place: Place, mut frame: [u32]) {
     if w.night < 0.05 { return }

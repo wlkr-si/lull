@@ -1,0 +1,22 @@
+namespace lull.host
+
+@target(os: "linux")
+pub shareable extern service Glue {
+    fn catch_signals() -> i32 fails { std.os.Errno } = "lull_catch";
+    fn stopping() -> i32 = "lull_stopping";
+    fn pid() -> i32 = "lull_pid";
+    fn put(fd: i32, rows: [u32], at: u64) -> i32 fails { std.os.Errno } = "lull_put";
+    fn wait(fd: i32, ms: i32) -> i32 = "lull_wait";
+    fn glass() -> i32 fails { std.os.Errno } = "lull_glass";
+    fn wake(fd: i32) -> i32 = "lull_wake";
+    fn console() -> i32 fails { std.os.Errno } = "lull_console";
+    fn courtesy() -> () = "lull_courtesy";
+    fn picture(on: i32) -> () = "lull_picture";
+    fn activate(vt: i32) -> () = "lull_activate";
+    fn quiet(vt: i32) -> i64 = "lull_quiet";
+    fn key(ms: i32) -> i32 = "lull_key";
+    fn pool(size: u64) -> i32 fails { std.os.Errno } = "lull_pool";
+    fn connect(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "lull_connect";
+    fn send(sock: i32, words: [u32], gift: i32) -> i32 fails { std.os.Errno } = "lull_send";
+    fn receive(sock: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "lull_receive";
+}

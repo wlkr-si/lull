@@ -1,0 +1,26 @@
+[Unit]
+Description=lull: a living picture on the monitor
+
+[Service]
+EnvironmentFile=-/srv/lull/lull.env
+ExecStart=/srv/lull/lull play console $LULL_ARGS
+DynamicUser=yes
+SupplementaryGroups=video tty
+StandardInput=tty-force
+StandardOutput=journal
+StandardError=journal
+TTYPath=/dev/tty8
+TTYReset=yes
+RuntimeDirectory=lull
+Environment=LULL_RUN=/run/lull
+Nice=10
+MemoryMax=400M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

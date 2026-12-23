@@ -1,3 +1,3 @@
 Workspace {
-    members: ["core", "cli"]
+    members: ["core", "host", "cli"]
 }

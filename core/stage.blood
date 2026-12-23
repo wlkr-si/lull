@@ -1,0 +1,530 @@
+namespace lull
+
+const BLOCK: u64 = 16
+const BAND: u64 = 8
+const NEVER: u64 = 1000000
+
+pub struct Strip {
+    pub layer: u64
+    pub top: u64
+    pub rows: u64
+    pub ring: u64
+    pub at: i64
+    pub px: Vec<u32>
+    pub first: Vec<u64>
+    pub solid: Vec<u64>
+    pub made: Vec<i64>
+}
+
+pub struct Stage {
+    pub w: u64
+    pub h: u64
+    pub left: f32
+    pub full: f32
+    pub unit: f32
+    pub place: Place
+    pub world: World
+    pub roll: f64
+    pub strips: Vec<Strip>
+    pub props: Vec<Prop>
+    pub lamps: Vec<Lamp>
+    pub furnished: f64
+    pub sky: Vec<u32>
+    pub draft: Vec<u32>
+    pub sky_rows: u64
+    pub sky_next: u64
+    pub mask: Vec<f32>
+    pub rays: Vec<f32>
+    pub hazy: Vec<f32>
+    pub rays_next: u64
+    pub low: u64
+    pub ticks: u64
+    pub lit_at: f64
+    pub owed: f64
+    pub cursor: u64
+    pub frame: Vec<u32>
+    pub spent: [u64; 7]
+}
+
+pub const REACH: f64 = 100000.0
+pub const PACE: f64 = 16.0
+pub const RATE: f64 = 16.0
+
+priv fn stride(s: Strip) -> u64 { s.ring * BLOCK + BLOCK }
+
+@inline(always)
+priv fn slot(id: i64, ring: u64) -> u64 { every(id, ring.to_i64()).to_u64() }
+
+priv fn place_at(unix: f64, layer: u64, unit: f32, roll: f64) -> i64 {
+    let s = span(layer)
+    let blown = if s.wind > 0.0 { wander(unix, 40000.0, s.wind.to_f64()) } else { 0.0 }
+    ((roll * s.pace.to_f64() + s.shift.to_f64() + blown) * unit.to_f64()).floor().to_i64()
+}
+
+pub fn Stage.new(width: u64, height: u64, left: f32, full: f32, place: Place, unix: f64) -> Stage {
+    let w = (width + BLOCK - 1) / BLOCK * BLOCK
+    let h = (height + BAND - 1) / BAND * BAND
+    let world = World.new(w, h, left, full, place, unix)
+    let unit = world.unit
+    let roll = wander(unix, REACH, PACE)
+    let ring = w / BLOCK + 8
+    let strips: Vec<Strip> = []
+    for layer in 0..LAYERS {
+        let s = span(layer)
+        let top = index(s.top * unit) / BAND * BAND
+        let end = bound((index(s.end * unit) + BAND - 1) / BAND * BAND, 0, h)
+        let rows = end - top
+        strips.push(Strip {
+            layer, top, rows, ring, at: place_at(unix, layer, unit, roll),
+            px: Vec.filled((ring * BLOCK + BLOCK) * rows, 0),
+            first: Vec.filled(ring, NEVER), solid: Vec.filled(ring, NEVER), made: Vec.filled(ring, -1),
+        })
+    }
+    let sky_rows = bound(index(864.0 * unit) / BAND * BAND, BAND, h)
+    let cells = (w / 8 + 2) * (h / 8)
+    Stage {
+        w, h, left, full, unit, place, world, roll, strips: move strips, props: [], lamps: [], furnished: -1000000.0,
+        sky: Vec.filled(w * sky_rows, 0), draft: Vec.filled(w * sky_rows, 0), sky_rows, sky_next: 0,
+        mask: Vec.filled(cells, 0.0), rays: Vec.filled(cells, 0.0), hazy: Vec.filled(cells, 0.0), rays_next: 0,
+        low: 0, ticks: 0, lit_at: unix, owed: 0.0, cursor: 0, frame: Vec.filled(w * h, 0), spent: [0; 7],
+    }
+}
+
+priv fn paint(w: World, all: [Prop], every_lamp: [Lamp], layer: u64, ring: u64, at: i64, id: i64, row0: u64, mut part: [u32]) {
+    strip(w, all, every_lamp, layer, ring, at, id, 0, BLOCK, row0, mut part)
+}
+
+priv fn strip(w: World, all: [Prop], every_lamp: [Lamp], layer: u64, ring: u64, at: i64, id: i64, i0: u64, i1: u64, row0: u64, mut part: [u32]) {
+    let wide = ring * BLOCK + BLOCK
+    let col = slot(id, ring) * BLOCK
+    let from = id * 16
+    let x0 = from.to_f32() / w.unit
+    let x1 = (from + 16).to_f32() / w.unit
+    let props: Vec<Prop> = []
+    let lamps: Vec<Lamp> = []
+    if layer == GROUND {
+        for p in all { if p.x > x0 - 190.0 && p.x < x1 + 190.0 { props.push(p) } }
+        for l in every_lamp { if l.x > x0 - l.r && l.x < x1 + l.r { lamps.push(l) } }
+    }
+    for j in 0..part.len() / wide {
+        let y = (row0 + j).to_f32() + 0.5
+        for i in i0..i1 {
+            let px = from + i.to_i64()
+            let x = (px.to_f32() + 0.5) / w.unit
+            let side = toward(w, w.left + (px - at).to_f32() / w.unit)
+            let got = ink(w, props.view_of(), lamps.view_of(), layer, x, y / w.unit, side)
+            let p = pack(got.c * four(got.a), grain(col + i, row0 + j), (got.a * 255.0 + 0.02).to_u32_sat())
+            part[j * wide + col + i] = p
+            if col == 0 { part[j * wide + ring * BLOCK + i] = p }
+        }
+    }
+}
+
+priv fn measure(mut s: Strip, id: i64) {
+    let wide = stride(s)
+    let k = slot(id, s.ring)
+    let col = k * BLOCK
+    let first = NEVER
+    let solid = NEVER
+    let falling = true
+    for back in 0..s.rows {
+        let j = s.rows - 1 - back
+        let any: u32 = 0
+        let least: u32 = 255
+        for i in 0..BLOCK {
+            let a = s.px[j * wide + col + i] >> 24
+            any = any | a
+            if a < least { least = a }
+        }
+        if any > 0 { first = s.top + j }
+        if falling && least >= 254 { solid = s.top + j } else { falling = false }
+    }
+    s.first[k] = first
+    s.solid[k] = solid
+    s.made[k] = id
+}
+
+priv fn furnish_near(mut s: Stage) {
+    if (s.roll - s.furnished).abs() < 200.0 { return }
+    s.furnished = s.roll
+    let from = s.roll.to_f32()
+    furnish(from - 800.0, from + s.w.to_f32() / s.unit + 800.0, mut s.props, mut s.lamps)
+}
+
+priv fn relight(mut s: Stage, unix: f64) {
+    s.world = World.new(s.w, s.h, s.left, s.full, s.place, unix)
+    s.roll = wander(unix, REACH, PACE)
+    s.lit_at = unix
+}
+
+pub fn settle(mut s: Stage, unix: f64) needs { std.tasks.Tasks } {
+    relight(mut s, unix)
+    s.furnished = -1000000.0
+    furnish_near(mut s)
+    let w = s.world
+    for n in 0..LAYERS {
+        let at = place_at(unix, n, s.unit, s.roll)
+        s.strips[n].at = at
+        let wide = stride(s.strips[n])
+        let ring = s.strips[n].ring
+        let top = s.strips[n].top
+        let from = at / 16 - 1
+        fill(w, s.props.view_of(), s.lamps.view_of(), n, ring, at, from, top, wide, mut s.strips[n].px)
+        for k in 0..ring - 2 { measure(mut s.strips[n], from + k.to_i64()) }
+    }
+    let wide = s.w
+    std.tasks.par_for_chunks_mut(mut s.draft, wide * BAND) { (i: u64, mut part: [u32]) -> () => sky_rows(w, i * BAND, mut part) }
+    hang(mut s, unix)
+    s.sky_next = 0
+    s.rays_next = 0
+    while s.rays_next < s.h / 8 { cast(mut s, 1.0) }
+    s.rays_next = 0
+    s.ticks = 0
+}
+
+priv fn fill(w: World, props: [Prop], lamps: [Lamp], layer: u64, ring: u64, at: i64, from: i64, top: u64, wide: u64, mut px: [u32]) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut px, wide * BAND) { (i: u64, mut part: [u32]) -> () => fill_band(w, props, lamps, layer, ring, at, from, top + i * BAND, mut part) }
+}
+
+priv fn fill_band(w: World, props: [Prop], lamps: [Lamp], layer: u64, ring: u64, at: i64, from: i64, row: u64, mut part: [u32]) {
+    for k in 0..ring - 2 { paint(w, props, lamps, layer, ring, at, from + k.to_i64(), row, mut part) }
+}
+
+priv fn sky_rows(w: World, row0: u64, mut part: [u32]) {
+    let wide = w.w
+    for j in 0..part.len() / wide {
+        let y = (row0 + j).to_f32() + 0.5
+        for i in 0..wide {
+            part[j * wide + i] = pack(heaven(w, w.left + (i.to_f32() + 0.5) / w.unit, y / w.unit), grain(i, row0 + j), 255)
+        }
+    }
+}
+
+priv fn hang(mut s: Stage, unix: f64) {
+    stars(s.world, heavens(unix, s.place), s.place, mut s.draft)
+    std.mem.swap(mut s.sky, mut s.draft)
+}
+
+priv fn repaint(mut s: Stage, n: u64, id: i64) {
+    let ring = s.strips[n].ring
+    let at = s.strips[n].at
+    let top = s.strips[n].top
+    paint(s.world, s.props.view_of(), s.lamps.view_of(), n, ring, at, id, top, mut s.strips[n].px)
+    measure(mut s.strips[n], id)
+}
+
+priv fn cast(mut s: Stage, share: f32) {
+    let bw = s.w / 8 + 2
+    let bh = s.h / 8
+    if s.rays_next == 0 {
+        for j in 0..bh {
+            let y = j * 8 + 4
+            for i in 0..bw - 2 { s.mask[j * bw + i] = open_at(s.strips.view_of(), i * 8 + 4, y) }
+            s.mask[j * bw + bw - 2] = s.mask[j * bw + bw - 3]
+            s.mask[j * bw + bw - 1] = s.mask[j * bw + bw - 3]
+        }
+    }
+    let end = bound(s.rays_next + 8, 0, bh)
+    let w = s.world
+    let lx = (w.lx - w.left) * w.unit / 8.0
+    let ly = w.ly * w.unit / 8.0
+    let power = mix(0.40, 0.60, w.sun) * smooth(980.0, 700.0, w.ly) * mix(w.lit, 1.0, w.sun)
+    for j in s.rays_next..end {
+        for i in 0..bw {
+            let x = i.to_f32()
+            let y = j.to_f32()
+            let dx = (x - lx) / bh.to_f32()
+            let dy = (y - ly) / bh.to_f32()
+            let fade = power * (-(dx * dx + dy * dy).sqrt() * 0.95).exp()
+            let sum: f32 = 0.0
+            if fade > 0.004 && j * 8 < index(1120.0 * w.unit) {
+                for k in 0..40 {
+                    let t = (k.to_f32() + grain(i, j)) / 40.0 * 0.96
+                    let u = x + (lx - x) * t
+                    let v = y + (ly - y) * t
+                    if u < 0.0 || v < 0.0 || u >= bw.to_f32() - 1.0 || v >= bh.to_f32() - 1.0 {
+                        sum += if v < 80.0 { 0.7 } else { 0.0 }
+                        continue
+                    }
+                    sum += s.mask[index(v) * bw + index(u)]
+                }
+            }
+            let now = smooth(0.06, 0.80, sum / 40.0) * fade * 255.0
+            s.hazy[j * bw + i] = mix(s.hazy[j * bw + i], now, share)
+        }
+    }
+    for j in s.rays_next..end {
+        for i in 0..bw {
+            let a = s.hazy[j * bw + i]
+            let b = if i > 0 { s.hazy[j * bw + i - 1] } else { a }
+            let c = if i + 1 < bw { s.hazy[j * bw + i + 1] } else { a }
+            s.rays[j * bw + i] = 0.5 * a + 0.25 * (b + c)
+        }
+    }
+    s.rays_next = end
+}
+
+priv fn open_at(strips: [Strip], x: u64, y: u64) -> f32 {
+    let open: f32 = 1.0
+    for back in 0..LAYERS {
+        let n = LAYERS - 1 - back
+        if y < strips[n].top || y >= strips[n].top + strips[n].rows { continue }
+        let ring = strips[n].ring
+        let col = every(strips[n].at + x.to_i64(), (ring * BLOCK).to_i64()).to_u64()
+        if y < strips[n].first[col / BLOCK] { continue }
+        if y >= strips[n].solid[col / BLOCK] { return 0.0 }
+        let a = (strips[n].px[(y - strips[n].top) * (ring * BLOCK + BLOCK) + col] >> 24).to_f32() * 0.00392157
+        open *= 1.0 - (if n < 2 { 0.55 * a } else { a })
+        if open < 0.01 { return 0.0 }
+    }
+    open
+}
+
+const M: u32 = 0x00FF00FF
+
+@inline(always) @overflow(wrap)
+priv fn over(d: simd<u32, 8>, s: simd<u32, 8>) -> simd<u32, 8> {
+    let m = std.simd.u32x8.splat(M)
+    let e = std.simd.u32x8.splat(8)
+    let keep = std.simd.u32x8.splat(256) - (s >> std.simd.u32x8.splat(24))
+    s + ((((d & m) * keep) >> e) & m) + ((((d >> e) & m) * keep) & (m << e))
+}
+
+@inline(always) @overflow(wrap)
+pub fn lap(d: u32, s: u32) -> u32 {
+    let keep: u32 = 256 - (s >> 24)
+    s + ((((d & M) * keep) >> 8) & M) + ((((d >> 8) & M) * keep) & (M << 8))
+}
+
+@inline(always) @overflow(wrap)
+priv fn lean(d: simd<u32, 8>, key: u32, k: simd<u32, 8>) -> simd<u32, 8> {
+    let m = std.simd.u32x8.splat(M)
+    let e = std.simd.u32x8.splat(8)
+    let keep = std.simd.u32x8.splat(256) - k
+    let rb = ((d & m) * keep + std.simd.u32x8.splat(key & M) * k) >> e
+    let ag = ((d >> e) & m) * keep + std.simd.u32x8.splat((key >> 8) & M) * k
+    (rb & m) | (ag & (m << e))
+}
+
+@overflow(wrap)
+priv fn cover(src: [u32], from: u64, step: u64, mut out: [u32], to: u64, w: u64, count: u64) {
+    for j in 0..BAND {
+        let a = from + j * step
+        let b = to + j * w
+        let i: u64 = 0
+        while i < count {
+            std.simd.u32x8.store_slice(over(std.simd.u32x8.load_slice(out, b + i), std.simd.u32x8.load_slice(src, a + i)), mut out, b + i)
+            i += 8
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn copy(src: [u32], from: u64, step: u64, mut out: [u32], to: u64, w: u64, count: u64) {
+    for j in 0..BAND {
+        let a = from + j * step
+        let b = to + j * w
+        std.slice.copy_from(mut out[b..b + count], src[a..a + count])
+    }
+}
+
+@overflow(wrap)
+priv fn compose(strips: [Strip], sky: [u32], sky_end: u64, rays: [f32], key: u32, w: u64, h: u64, y0: u64, y1: u64, mut out: [u32]) {
+    let blocks = w / BLOCK
+    let first: Vec<u64> = Vec.filled(LAYERS * blocks, NEVER)
+    let solid: Vec<u64> = Vec.filled(LAYERS * blocks, NEVER)
+    let cols: Vec<u64> = Vec.filled(LAYERS * blocks, 0)
+    for n in 0..LAYERS {
+        let ring = strips[n].ring
+        let at = every(strips[n].at, (ring * BLOCK).to_i64()).to_u64()
+        for b in 0..blocks {
+            let q = (at / BLOCK + b) % ring
+            let r = (q + 1) % ring
+            let f0 = strips[n].first[q]
+            let f1 = strips[n].first[r]
+            let s0 = strips[n].solid[q]
+            let s1 = strips[n].solid[r]
+            first[n * blocks + b] = if f0 < f1 { f0 } else { f1 }
+            solid[n * blocks + b] = if s0 > s1 { s0 } else { s1 }
+            cols[n * blocks + b] = q * BLOCK + at % BLOCK
+        }
+    }
+    let plan: Vec<u64> = Vec.filled(blocks, 0)
+    let y = y0
+    while y < y1 {
+        for b in 0..blocks {
+            let sum: u64 = LAYERS
+            for back in 0..LAYERS {
+                let n = LAYERS - 1 - back
+                if y + BAND <= first[n * blocks + b] || y < strips[n].top || y >= strips[n].top + strips[n].rows { continue }
+                if y >= solid[n * blocks + b] {
+                    sum = sum - LAYERS + n
+                    break
+                }
+                sum += 16 << n
+            }
+            plan[b] = sum
+        }
+        let b: u64 = 0
+        while b < blocks {
+            let sum = plan[b]
+            let end = b + 1
+            while end < blocks && plan[end] == sum && joined(cols.view_of(), blocks, sum, end) { end += 1 }
+            let count = (end - b) * BLOCK
+            let to = y * w + b * BLOCK
+            let base = sum & 15
+            if base == LAYERS {
+                let row = if y < sky_end { y } else { sky_end - BAND }
+                copy(sky, row * w + b * BLOCK, w, mut out, to, w, count)
+            } else { copy(strips[base].px.view_of(), (y - strips[base].top) * stride(strips[base]) + cols[base * blocks + b], stride(strips[base]), mut out, to, w, count) }
+            for n in 0..LAYERS {
+                if (sum & (16 << n)) == 0 { continue }
+                cover(strips[n].px.view_of(), (y - strips[n].top) * stride(strips[n]) + cols[n * blocks + b], stride(strips[n]), mut out, to, w, count)
+            }
+            b = end
+        }
+        for j in y..y + BAND { shed(rays, key, w, h, j, mut out) }
+        y += BAND
+    }
+}
+
+priv fn joined(cols: [u64], blocks: u64, sum: u64, b: u64) -> bool {
+    let base = sum & 15
+    if base < LAYERS && cols[base * blocks + b] != cols[base * blocks + b - 1] + BLOCK { return false }
+    for n in 0..LAYERS { if (sum & (16 << n)) != 0 && cols[n * blocks + b] != cols[n * blocks + b - 1] + BLOCK { return false } }
+    true
+}
+
+@overflow(wrap)
+priv fn shed(rays: [f32], key: u32, w: u64, h: u64, y: u64, mut out: [u32]) {
+    let bw = w / 8 + 2
+    if y > h / 8 * 7 { return }
+    let v = hold((y.to_f32() - 4.0) / 8.0, 0.0, (h / 8).to_f32() - 1.01)
+    let r = index(v)
+    let f = v - r.to_f32()
+    let ramp = std.simd.u32x8.from_array([1, 3, 5, 7, 9, 11, 13, 15])
+    let left = std.simd.u32x8.splat(16) - ramp
+    let e = std.simd.u32x8.splat(12)
+    let a = (mix(rays[r * bw], rays[(r + 1) * bw], f) * 256.0).to_u32_sat()
+    for i in 0..w / 8 {
+        let b = (mix(rays[r * bw + i + 1], rays[(r + 1) * bw + i + 1], f) * 256.0).to_u32_sat()
+        if a > 255 || b > 255 {
+            let k = (std.simd.u32x8.splat(a) * left + std.simd.u32x8.splat(b) * ramp) >> e
+            std.simd.u32x8.store_slice(lean(std.simd.u32x8.load_slice(out, y * w + i * 8), key, k), mut out, y * w + i * 8)
+        }
+        a = b
+    }
+}
+
+priv fn mark(mut s: Stage, n: u64, since: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    s.spent[n] = s.spent[n] + (now - since)
+    now
+}
+
+pub fn tick(mut s: Stage, unix: f64) -> u64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.now()
+    if (unix - s.lit_at).abs() >= 1.0 { relight(mut s, unix) }
+    s.world.time = unix.rem_euclid(43200.0).to_f32()
+    s.roll = wander(unix, REACH, PACE)
+    furnish_near(mut s)
+    let whole = s.ticks % 4 == 0 || s.world.flakes > 0.02
+    for n in 0..LAYERS {
+        if n < 5 && !whole { continue }
+        s.strips[n].at = place_at(unix, n, s.unit, s.roll)
+        let from = s.strips[n].at / 16
+        for k in 0..s.w / BLOCK + 1 {
+            let id = from + k.to_i64()
+            if s.strips[n].made[slot(id, s.strips[n].ring)] != id { repaint(mut s, n, id) }
+        }
+    }
+    t = mark(mut s, 0, t)
+    if whole { pour(mut s) }
+    t = mark(mut s, 1, t)
+    renew(mut s)
+    t = mark(mut s, 2, t)
+    if s.sky_next < s.sky_rows {
+        let rows = bound(index(s.unit * 3.0), 1, s.sky_rows - s.sky_next)
+        sky_rows(s.world, s.sky_next, mut s.draft[s.sky_next * s.w..(s.sky_next + rows) * s.w])
+        s.sky_next += rows
+    } else {
+        hang(mut s, unix)
+        s.sky_next = 0
+    }
+    t = mark(mut s, 3, t)
+    if s.rays_next >= s.h / 8 { s.rays_next = 0 }
+    cast(mut s, 0.4)
+    t = mark(mut s, 4, t)
+    let low = floor_of(s)
+    let from = if whole || low != s.low { 0 } else { low }
+    s.low = low
+    s.ticks += 1
+    let key = pack(s.world.tone.key, 0.5, 255)
+    compose(s.strips.view_of(), s.sky.view_of(), s.sky_rows, s.rays.view_of(), key, s.w, s.h, from, s.h, mut s.frame)
+    t = mark(mut s, 5, t)
+    dress(s.world, s.props.view_of(), s.lamps.view_of(), s.roll.to_f32(), from, mut s.frame)
+    mark(mut s, 6, t)
+    from
+}
+
+priv fn renew(mut s: Stage) {
+    let across = s.w / BLOCK + 1
+    let all = across * LAYERS
+    let alt = arc_of(s.world.sy)
+    let period: f64 = if alt > -20.0 && alt < 24.0 { 75.0 } else { 180.0 }
+    s.owed += all.to_f64() / (period * RATE)
+    while s.owed >= 1.0 {
+        s.owed -= 1.0
+        s.cursor = (s.cursor + 1) % all
+        let n = s.cursor / across
+        repaint(mut s, n, s.strips[n].at / 16 + (s.cursor % across).to_i64())
+    }
+}
+
+priv fn arc_of(y: f32) -> f32 { if y > 760.0 { (760.0 - y) / 16.0 } else { -38.0 * (1.0 - (760.0 - y) / 690.0).ln() } }
+
+priv fn pour(mut s: Stage) {
+    let n: u64 = 4
+    let at = s.strips[n].at
+    let ring = s.strips[n].ring
+    let top = s.strips[n].top
+    let wide = stride(s.strips[n])
+    let from = at.to_f32() / s.unit
+    let i = (from / 1900.0).floor()
+    while i * 1900.0 < from + s.w.to_f32() / s.unit {
+        let (x, y) = fall_at((i + 0.5) * 1900.0)
+        i += 1.0
+        let left = ((x - 18.0) * s.unit).floor().to_i64()
+        let right = ((x + 18.0) * s.unit).ceil().to_i64()
+        let a = left / 16
+        let b = right / 16
+        let r0 = index(y * s.unit) - top
+        let r1 = bound(index((y + 296.0) * s.unit), 0, top + s.strips[n].rows) - top
+        for id in a..b + 1 {
+            if id < at / 16 || id > (at + s.w.to_i64()) / 16 { continue }
+            let i0 = if id == a { (left - a * 16).to_u64() } else { 0 }
+            let i1 = if id == b { (right - b * 16).to_u64() + 1 } else { BLOCK }
+            strip(s.world, [], [], n, ring, at, id, i0, i1, top + r0, mut s.strips[n].px[r0 * wide..r1 * wide])
+        }
+    }
+}
+
+priv fn floor_of(s: Stage) -> u64 {
+    let w = s.world
+    if w.flakes > 0.02 { return 0 }
+    let best = index(690.0 * s.unit)
+    let g = GROUND
+    let from = s.strips[g].at / 16
+    for k in 0..s.w / BLOCK + 1 {
+        let y = s.strips[g].first[slot(from + k.to_i64(), s.strips[g].ring)]
+        if y < best { best = y }
+    }
+    let x0 = s.roll.to_f32()
+    let x1 = x0 + s.w.to_f32() / s.unit
+    for p in s.props {
+        if p.kind != 2 || p.x < x0 - 200.0 || p.x > x1 + 200.0 { continue }
+        let y = index((p.y - 396.0) * s.unit)
+        if y < best { best = y }
+    }
+    best / BAND * BAND
+}

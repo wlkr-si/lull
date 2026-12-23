@@ -1,0 +1,8 @@
+Package {
+    name: "lull.host"
+    deps: [Dep { name: "lull", caps: [.Scheduler] }]
+    ffi: Ffi {
+        symbols: ["lull_*"]
+        linux: Link { c_sources: ["linux.c"] }
+    }
+}
