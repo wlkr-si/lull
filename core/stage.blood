@@ -55,10 +55,10 @@ priv fn stride(s: Strip) -> u64 { s.ring * BLOCK + BLOCK }
 @inline(always)
 priv fn slot(id: i64, ring: u64) -> u64 { every(id, ring.to_i64()).to_u64() }
 
-priv fn place_at(unix: f64, layer: u64, unit: f32, roll: f64) -> i64 {
+priv fn place_at(unix: f64, layer: u64, unit: f32, roll: f64, left: f32) -> i64 {
     let s = span(layer)
     let blown = if s.wind > 0.0 { wander(unix, 40000.0, s.wind.to_f64()) } else { 0.0 }
-    ((roll * s.pace.to_f64() + s.shift.to_f64() + blown) * unit.to_f64()).floor().to_i64()
+    ((roll * s.pace.to_f64() + s.shift.to_f64() + blown) * unit.to_f64()).floor().to_i64() + left.to_i64()
 }
 
 pub fn Stage.new(width: u64, height: u64, left: f32, full: f32, place: Place, unix: f64) -> Stage {
@@ -75,7 +75,7 @@ pub fn Stage.new(width: u64, height: u64, left: f32, full: f32, place: Place, un
         let end = bound((index(s.end * unit) + BAND - 1) / BAND * BAND, 0, h)
         let rows = end - top
         strips.push(Strip {
-            layer, top, rows, ring, at: place_at(unix, layer, unit, roll),
+            layer, top, rows, ring, at: place_at(unix, layer, unit, roll, left),
             px: Vec.filled((ring * BLOCK + BLOCK) * rows, 0),
             first: Vec.filled(ring, NEVER), solid: Vec.filled(ring, NEVER), made: Vec.filled(ring, -1),
         })
@@ -147,7 +147,7 @@ priv fn measure(mut s: Strip, id: i64) {
 priv fn furnish_near(mut s: Stage) {
     if (s.roll - s.furnished).abs() < 200.0 { return }
     s.furnished = s.roll
-    let from = s.roll.to_f32()
+    let from = s.roll.to_f32() + s.world.left
     furnish(from - 800.0, from + s.w.to_f32() / s.unit + 800.0, mut s.props, mut s.lamps)
 }
 
@@ -163,7 +163,7 @@ pub fn settle(mut s: Stage, unix: f64) needs { std.tasks.Tasks } {
     furnish_near(mut s)
     let w = s.world
     for n in 0..LAYERS {
-        let at = place_at(unix, n, s.unit, s.roll)
+        let at = place_at(unix, n, s.unit, s.roll, s.left)
         s.strips[n].at = at
         let wide = stride(s.strips[n])
         let ring = s.strips[n].ring
@@ -431,7 +431,7 @@ pub fn tick(mut s: Stage, unix: f64) -> u64 needs { std.sys.Clock } {
     let whole = s.ticks % 4 == 0 || s.world.flakes > 0.02
     for n in 0..LAYERS {
         if n < 5 && !whole { continue }
-        s.strips[n].at = place_at(unix, n, s.unit, s.roll)
+        s.strips[n].at = place_at(unix, n, s.unit, s.roll, s.left)
         let from = s.strips[n].at / 16
         for k in 0..s.w / BLOCK + 1 {
             let id = from + k.to_i64()
@@ -462,7 +462,7 @@ pub fn tick(mut s: Stage, unix: f64) -> u64 needs { std.sys.Clock } {
     let key = pack(s.world.tone.key, 0.5, 255)
     compose(s.strips.view_of(), s.sky.view_of(), s.sky_rows, s.rays.view_of(), key, s.w, s.h, from, s.h, mut s.frame)
     t = mark(mut s, 5, t)
-    dress(s.world, s.props.view_of(), s.lamps.view_of(), s.roll.to_f32(), from, mut s.frame)
+    dress(s.world, s.props.view_of(), s.lamps.view_of(), s.roll.to_f32() + s.world.left, from, mut s.frame)
     mark(mut s, 6, t)
     from
 }
@@ -519,7 +519,7 @@ priv fn floor_of(s: Stage) -> u64 {
         let y = s.strips[g].first[slot(from + k.to_i64(), s.strips[g].ring)]
         if y < best { best = y }
     }
-    let x0 = s.roll.to_f32()
+    let x0 = s.roll.to_f32() + w.left
     let x1 = x0 + s.w.to_f32() / s.unit
     for p in s.props {
         if p.kind != 2 || p.x < x0 - 200.0 || p.x > x1 + 200.0 { continue }

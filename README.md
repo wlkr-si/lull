@@ -39,7 +39,7 @@ unused for five minutes. `units/lull.service` runs it at boot; put your options 
 
 - Linux on x86-64. The desktop needs the layer shell protocol, which GNOME doesn't have. It is
   tested on Hyprland. The console needs `/dev/fb0` with 32-bit colour.
-- Part of one processor core: about 15% on a 2019 desktop, 45% on a 2009 server, at 2560x1440.
+- Part of one processor core: about 20% on a 2019 desktop, 45% on a 2009 server, at 2560x1440.
 
 ## Not yet
 

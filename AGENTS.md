@@ -16,7 +16,9 @@ belongs in `dress.blood`, or in `pour` for waterfalls. Both monitors must work o
 from the clock alone, so take nothing from random numbers or saved state.
 
 No comments in code and no test suites. After a change run `blood check` and `blood lint`, look at
-`lull shot` for a morning, a dusk and a night, and compare `lull bench` with the last release.
+`lull shot` for a morning, a dusk and a night, and compare `lull bench` with the last release. After touching
+where things are placed, check that `--side left` and `--side right` still join: a `lull shot` with
+`--left 2680 --full 5240` must match the right end of one 5240 pixels wide.
 
 ## Release
 
