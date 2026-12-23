@@ -1,0 +1,115 @@
+namespace lull
+
+@inline(always)
+pub fn low(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+@inline(always)
+pub fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+@inline(always)
+pub fn hold(x: f32, a: f32, b: f32) -> f32 { low(high(x, a), b) }
+
+@inline(always)
+pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = hold((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+@inline(always)
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+@overflow(wrap)
+pub fn hash(n: i64, seed: u32) -> f32 {
+    let h: u64 = n.to_u64() * 0x9E3779B97F4A7C15 + seed.to_u64() * 0xD1B54A32D192ED03
+    h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9
+    h = (h ^ (h >> 27)) * 0x94D049BB133111EB
+    ((h ^ (h >> 31)) >> 40).to_f32() * 0.000000059604644775390625
+}
+
+@inline(always) @overflow(wrap)
+priv fn knot(ix: i32, iy: i32, seed: u32) -> f32 {
+    let h: u32 = (ix.to_u32() * 0x9E3779B1) ^ (iy.to_u32() * 0x85EBCA77) ^ (seed * 0xC2B2AE3D)
+    h = (h ^ (h >> 15)) * 0x2C1B3C6D
+    h = (h ^ (h >> 13)) * 0x297A2D39
+    h = h ^ (h >> 16)
+    (h >> 8).to_f32() * 0.000000059604644775390625
+}
+
+@derive(Copy)
+pub struct Swell { v: f32, x: f32, y: f32 }
+
+@inline(always) @overflow(wrap)
+pub fn swell(x: f32, y: f32, seed: u32) -> Swell {
+    let fx = x.floor()
+    let fy = y.floor()
+    let ix = fx.to_i32()
+    let iy = fy.to_i32()
+    let u = x - fx
+    let v = y - fy
+    let su = u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+    let sv = v * v * v * (v * (v * 6.0 - 15.0) + 10.0)
+    let du = 30.0 * u * u * (u * (u - 2.0) + 1.0)
+    let dv = 30.0 * v * v * (v * (v - 2.0) + 1.0)
+    let a = knot(ix, iy, seed)
+    let b = knot(ix + 1, iy, seed)
+    let c = knot(ix, iy + 1, seed)
+    let d = knot(ix + 1, iy + 1, seed)
+    let k1 = b - a
+    let k2 = c - a
+    let k3 = a - b - c + d
+    Swell { v: a + k1 * su + k2 * sv + k3 * su * sv, x: du * (k1 + k3 * sv), y: dv * (k2 + k3 * su) }
+}
+
+@inline(always) @overflow(wrap)
+pub fn noise(x: f32, y: f32, seed: u32) -> f32 {
+    let fx = x.floor()
+    let fy = y.floor()
+    let ix = fx.to_i32()
+    let iy = fy.to_i32()
+    let u = x - fx
+    let v = y - fy
+    let su = u * u * (3.0 - 2.0 * u)
+    let sv = v * v * (3.0 - 2.0 * v)
+    let a = knot(ix, iy, seed)
+    let b = knot(ix + 1, iy, seed)
+    let c = knot(ix, iy + 1, seed)
+    let d = knot(ix + 1, iy + 1, seed)
+    let p = a + (b - a) * su
+    p + (c + (d - c) * su - p) * sv
+}
+
+pub fn billow(x: f32, y: f32, seed: u32, octaves: u32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 0.5
+    let total: f32 = 0.0
+    let px = x
+    let py = y
+    let o: u32 = 0
+    while o < octaves {
+        sum += amp * noise(px, py, seed + o)
+        total += amp
+        amp *= 0.5
+        let nx = 1.62 * px + 1.21 * py + 17.3
+        py = 1.62 * py - 1.21 * px + 5.9
+        px = nx
+        o += 1
+    }
+    sum / total
+}
+
+@inline(always)
+pub fn index(x: f32) -> u64 { x.to_u32_sat().to_u64() }
+
+@inline(always) @overflow(wrap)
+pub fn cell(ix: i32, iy: i32, seed: u32) -> u32 {
+    let h: u32 = (ix.to_u32() * 0x9E3779B1) ^ (iy.to_u32() * 0x85EBCA77) ^ (seed * 0xC2B2AE3D)
+    h = (h ^ (h >> 15)) * 0x2C1B3C6D
+    h = (h ^ (h >> 13)) * 0x297A2D39
+    h ^ (h >> 16)
+}
+
+@inline(always)
+pub fn bound(v: u64, a: u64, b: u64) -> u64 { if v < a { a } else if v > b { b } else { v } }
+
+@inline(always)
+pub fn every(id: i64, n: i64) -> i64 { ((id % n) + n) % n }

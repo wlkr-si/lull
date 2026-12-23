@@ -1,0 +1,64 @@
+namespace lull
+
+@derive(Copy)
+pub struct Place { pub lat: f64, pub lon: f64 }
+
+@derive(Copy)
+pub struct Spot { pub az: f64, pub alt: f64 }
+
+@derive(Copy)
+pub struct Heavens {
+    pub sun: Spot
+    pub moon: Spot
+    pub lit: f64
+    pub tilt: f64
+    pub sidereal: f64
+    pub warmth: f64
+    pub hour: f64
+}
+
+pub const RAD: f64 = 0.017453292519943295
+
+pub fn horizontal(ra: f64, dec: f64, sidereal: f64, lat: f64) -> Spot {
+    let hour = sidereal - ra
+    let alt = (lat.sin() * dec.sin() + lat.cos() * dec.cos() * hour.cos()).asin()
+    let az = hour.sin().atan2(hour.cos() * lat.sin() - dec.tan() * lat.cos())
+    Spot { az: (az / RAD + 180.0).rem_euclid(360.0), alt: alt / RAD }
+}
+
+priv fn equatorial(lon: f64, lat: f64) -> (f64, f64) {
+    let e = 23.4393 * RAD
+    let ra = (lon.sin() * e.cos() - lat.tan() * e.sin()).atan2(lon.cos())
+    let dec = (lat.sin() * e.cos() + lat.cos() * e.sin() * lon.sin()).asin()
+    (ra, dec)
+}
+
+pub fn heavens(unix: f64, place: Place) -> Heavens {
+    let d = unix / 86400.0 - 10957.5
+    let sidereal = (280.46062 + 360.98564737 * d + place.lon).rem_euclid(360.0) * RAD
+    let phi = place.lat * RAD
+    let g = (357.529 + 0.98560028 * d) * RAD
+    let along = (280.459 + 0.98564736 * d + 1.915 * g.sin() + 0.020 * (2.0 * g).sin()) * RAD
+    let (sra, sdec) = equatorial(along, 0.0)
+    let sun = horizontal(sra, sdec, sidereal, phi)
+    let m = (134.963 + 13.064993 * d) * RAD
+    let f = (93.272 + 13.229350 * d) * RAD
+    let e = (297.850 + 12.190749 * d) * RAD
+    let mlon = (218.316 + 13.176396 * d + 6.289 * m.sin() + 1.274 * (2.0 * e - m).sin() + 0.658 * (2.0 * e).sin() + 0.214 * (2.0 * m).sin() - 0.186 * g.sin()) * RAD
+    let mlat = (5.128 * f.sin() + 0.281 * (m + f).sin() + 0.278 * (m - f).sin()) * RAD
+    let (mra, mdec) = equatorial(mlon, mlat)
+    let high = horizontal(mra, mdec, sidereal, phi)
+    let moon = Spot { az: high.az, alt: high.alt - 0.9507 * (high.alt * RAD).cos() }
+    let apart = (mlat.cos() * (mlon - along).cos()).acos()
+    let turn = (sun.az - moon.az) * RAD
+    let sa = sun.alt * RAD
+    let ma = moon.alt * RAD
+    let tilt = (turn.sin() * sa.cos()).atan2(ma.cos() * sa.sin() - ma.sin() * sa.cos() * turn.cos())
+    let year = (d - 171.0) / 365.2425 * std.f64.TAU
+    Heavens {
+        sun, moon, tilt, sidereal,
+        lit: (1.0 - apart.cos()) * 0.5,
+        warmth: year.cos() * (if place.lat < 0.0 { -1.0 } else { 1.0 }),
+        hour: (unix / 3600.0 + place.lon / 15.0).rem_euclid(24.0),
+    }
+}

@@ -1,0 +1,46 @@
+namespace lull
+
+@derive(Copy)
+pub struct Tone {
+    pub top: simd<f32, 4>
+    pub mid: simd<f32, 4>
+    pub low: simd<f32, 4>
+    pub haze: simd<f32, 4>
+    pub key: simd<f32, 4>
+    pub wash: simd<f32, 4>
+}
+
+@inline(always)
+pub fn hex(h: u32) -> simd<f32, 4> { unpack(h) }
+
+priv fn tone_of(i: u64) -> Tone {
+    match i {
+        0 => Tone { top: hex(0x0B0F2E), mid: hex(0x17225A), low: hex(0x2F4A8C), haze: hex(0x2B4584), key: hex(0xA9C4FF), wash: hex(0x5266A8) },
+        1 => Tone { top: hex(0x141748), mid: hex(0x3A3486), low: hex(0x8A5AAE), haze: hex(0x5B4A9A), key: hex(0xB9B6FF), wash: hex(0x6C64B0) },
+        2 => Tone { top: hex(0x272C78), mid: hex(0x7A4FA6), low: hex(0xFF8F84), haze: hex(0xB4689F), key: hex(0xFFA08C), wash: hex(0x9A78B4) },
+        3 => Tone { top: hex(0x3D52A8), mid: hex(0xC9709F), low: hex(0xFFB765), haze: hex(0xEE8F7E), key: hex(0xFFA552), wash: hex(0xD49AA0) },
+        4 => Tone { top: hex(0x4B86D0), mid: hex(0xA9BCE0), low: hex(0xFFE0A0), haze: hex(0xF4C8A2), key: hex(0xFFD48A), wash: hex(0xF0D6C0) },
+        5 => Tone { top: hex(0x3C8EE0), mid: hex(0x7CC6F2), low: hex(0xD8F3EE), haze: hex(0xB6E0EC), key: hex(0xFFF0C4), wash: hex(0xF6F6EE) },
+        _ => Tone { top: hex(0x2C84E2), mid: hex(0x68BEF4), low: hex(0xC4ECF6), haze: hex(0xA4DAF0), key: hex(0xFFFAE4), wash: hex(0xFFFFFF) },
+    }
+}
+
+const STOPS: [f32; 7] = [-17.0, -9.0, -4.0, 0.5, 7.0, 20.0, 55.0]
+
+pub fn tone(alt: f32) -> Tone {
+    if alt <= STOPS[0] { return tone_of(0) }
+    let i: u64 = 0
+    while i < 6 {
+        if alt < STOPS[i + 1] {
+            let t = (alt - STOPS[i]) / (STOPS[i + 1] - STOPS[i])
+            let a = tone_of(i)
+            let b = tone_of(i + 1)
+            return Tone { top: blend(a.top, b.top, t), mid: blend(a.mid, b.mid, t), low: blend(a.low, b.low, t), haze: blend(a.haze, b.haze, t), key: blend(a.key, b.key, t), wash: blend(a.wash, b.wash, t) }
+        }
+        i += 1
+    }
+    tone_of(6)
+}
+
+@inline(always)
+pub fn screen(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { a + b - a * b }

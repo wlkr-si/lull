@@ -1,0 +1,8 @@
+Package {
+    name: "lull.cli"
+    entry: "lull.cli.main"
+    deps: [
+        Dep { name: "lull", caps: [.Scheduler] }
+        Dep { name: "image", source: .Blood }
+    ]
+}

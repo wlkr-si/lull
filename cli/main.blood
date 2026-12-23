@@ -1,0 +1,83 @@
+namespace lull.cli
+
+@derive(cli.Command)
+@cli.Command(name: "lull", version: "0.1.0", about: "Screensavers lit by the real sun and moon")
+pub enum Command {
+    @cli.Command(help: "Save a picture as a PNG; no screen needed")
+    Shot {
+        @cli.Command(positional: true, help: "Where to write the PNG")
+        out: str,
+        @cli.Command(help: "Moment to draw, in Unix seconds; 0 is now", default: "0")
+        at: str,
+        @cli.Command(help: "Latitude", default: "51.48")
+        lat: str,
+        @cli.Command(help: "Longitude", default: "0")
+        lon: str,
+        @cli.Command(help: "Pixels across", default: "2560")
+        width: u64,
+        @cli.Command(help: "Pixels down", default: "1440")
+        height: u64,
+        @cli.Command(help: "How far across the whole picture this screen starts", default: "0")
+        left: u64,
+        @cli.Command(help: "Pixels across the whole picture; 0 means this screen is all of it", default: "0")
+        full: u64,
+        @cli.Command(help: "How far along the world to look, in pixels", default: "0")
+        roll: str,
+        @cli.Command(help: "Seconds to use for movement; 0 follows the moment drawn", default: "0")
+        beat: str,
+    },
+}
+
+pub struct Refused { pub why: str }
+
+priv fn number(text: str, name: str) -> f64 fails { Refused } {
+    try { std.num.parse_f64(text)? } catch { std.Malformed { .. } => fail Refused { why: "$name must be a number, not '$text'" } }
+}
+
+priv fn save(frame: [u32], width: u64, height: u64, out: str) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let rgba: Vec<u8> = Vec.with_capacity(width * height * 4)
+    for p in frame {
+        rgba.push(((p >> 16) & 255).to_u8())
+        rgba.push(((p >> 8) & 255).to_u8())
+        rgba.push((p & 255).to_u8())
+        rgba.push(255)
+    }
+    std.sys.Fs.write(out, image.png_encode(image.Image { w: width.to_u32(), h: height.to_u32(), pixels: rgba })?)?
+}
+
+pub fn run(command: Command) -> () needs { std.sys.Host, std.tasks.Tasks } fails { Refused, std.sys.IoError, image.Error } {
+    match command {
+        Command.Shot { out, at, lat, lon, width, height, left, full, roll, beat } => {
+            let when = number(at, "at")?
+            let now = if when == 0.0 { std.sys.Clock.wall().ns.to_f64() / 1000000000.0 } else { when }
+            let place = lull.Place { lat: number(lat, "lat")?, lon: number(lon, "lon")? }
+            let world = lull.World.new(width, height, left.to_f32(), (if full == 0 { width } else { full }).to_f32(), place, now, number(roll, "roll")?.to_f32(), if beat == "0" { now } else { number(beat, "beat")? })
+            let frame: Vec<u32> = Vec.filled(width * height, 0)
+            std.tasks.par_for_chunks_mut(mut frame, width * 4) { (i: u64, mut part: [u32]) -> () => lull.draw_rows(world, i * 4, mut part) }
+            lull.stars(world, lull.heavens(now, place), place, mut frame)
+            let rays = lull.beams(world, frame)
+            std.tasks.par_for_chunks_mut(mut frame, width * 4) { (i: u64, mut part: [u32]) -> () => lull.finish_rows(world, rays, i * 4, mut part) }
+            lull.motes(world, mut frame)
+            save(frame, width, height, out)?
+        },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            run(cli.parse<Command>(std.os.args())?)?
+            0
+        } catch {
+            Refused { why } => complain(why, 2),
+            std.sys.IoError { .. } => complain("could not write the file", 4),
+            image.Error.Malformed { .. } | image.Error.Unsupported { .. } | image.Error.PixelLimit { .. } => complain("the picture could not be encoded", 5),
+            usage => cli.report(usage),
+        }
+    }
+}
+
+priv fn complain(why: str, code: u8) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("lull: $why")
+    code
+}
