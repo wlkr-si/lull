@@ -129,12 +129,12 @@ priv fn call(path: str) -> i32 needs { Glue } fails { std.os.Errno, std.Malforme
     provide { std.mem.Arena } { Glue.connect(std.ffi.CStr.from_str(path)?)? }
 }
 
-pub struct Settings { pub side: str, pub gap: u64, pub place: lull.Place }
+pub struct Settings { pub scene: lull.Scene, pub side: str, pub gap: u64, pub place: lull.Place }
 
 pub fn make(settings: Settings, screen: str, w: u64, h: u64) -> Show needs { std.sys.Clock } {
     let two = (w * 2 + settings.gap).to_f32()
     let (left, full) = if settings.side == "left" { (0.0f32, two) } else if settings.side == "right" { ((w + settings.gap).to_f32(), two) } else { (0.0f32, w.to_f32()) }
-    Show { stage: lull.Stage.new(w, h, left, full, settings.place, unix()), side: settings.side.clone(), screen: screen.clone(), said: "" }
+    Show { stage: lull.Stage.new(settings.scene, w, h, left, full, settings.place, unix()), side: settings.side.clone(), screen: screen.clone(), said: "" }
 }
 
 pub fn desktop(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Glue } fails { std.sys.IoError, std.os.Errno, std.Malformed, Refused } {

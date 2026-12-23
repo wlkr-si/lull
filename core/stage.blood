@@ -6,6 +6,8 @@ const NEVER: u64 = 1000000
 
 pub struct Strip {
     pub layer: u64
+    pub pace: f32
+    pub wind: f32
     pub top: u64
     pub rows: u64
     pub ring: u64
@@ -55,27 +57,27 @@ priv fn stride(s: Strip) -> u64 { s.ring * BLOCK + BLOCK }
 @inline(always)
 priv fn slot(id: i64, ring: u64) -> u64 { every(id, ring.to_i64()).to_u64() }
 
-priv fn place_at(unix: f64, layer: u64, unit: f32, roll: f64, left: f32) -> i64 {
-    let s = span(layer)
+priv fn place_at(scene: Scene, unix: f64, layer: u64, unit: f32, roll: f64, left: f32) -> i64 {
+    let s = span(scene, layer)
     let blown = if s.wind > 0.0 { wander(unix, 40000.0, s.wind.to_f64()) } else { 0.0 }
     ((roll * s.pace.to_f64() + s.shift.to_f64() + blown) * unit.to_f64()).floor().to_i64() + left.to_i64()
 }
 
-pub fn Stage.new(width: u64, height: u64, left: f32, full: f32, place: Place, unix: f64) -> Stage {
+pub fn Stage.new(scene: Scene, width: u64, height: u64, left: f32, full: f32, place: Place, unix: f64) -> Stage {
     let w = (width + BLOCK - 1) / BLOCK * BLOCK
     let h = (height + BAND - 1) / BAND * BAND
-    let world = World.new(w, h, left, full, place, unix)
+    let world = World.new(scene, w, h, left, full, place, unix)
     let unit = world.unit
     let roll = wander(unix, REACH, PACE)
     let ring = w / BLOCK + 8
     let strips: Vec<Strip> = []
-    for layer in 0..LAYERS {
-        let s = span(layer)
+    for layer in 0..layers(scene) {
+        let s = span(scene, layer)
         let top = index(s.top * unit) / BAND * BAND
         let end = bound((index(s.end * unit) + BAND - 1) / BAND * BAND, 0, h)
         let rows = end - top
         strips.push(Strip {
-            layer, top, rows, ring, at: place_at(unix, layer, unit, roll, left),
+            layer, top, rows, ring, at: place_at(scene, unix, layer, unit, roll, left), pace: s.pace, wind: s.wind,
             px: Vec.filled((ring * BLOCK + BLOCK) * rows, 0),
             first: Vec.filled(ring, NEVER), solid: Vec.filled(ring, NEVER), made: Vec.filled(ring, -1),
         })
@@ -102,7 +104,7 @@ priv fn strip(w: World, all: [Prop], every_lamp: [Lamp], layer: u64, ring: u64, 
     let x1 = (from + 16).to_f32() / w.unit
     let props: Vec<Prop> = []
     let lamps: Vec<Lamp> = []
-    if layer == GROUND {
+    if all.len() > 0 && layer == GROUND {
         for p in all { if p.x > x0 - 190.0 && p.x < x1 + 190.0 { props.push(p) } }
         for l in every_lamp { if l.x > x0 - l.r && l.x < x1 + l.r { lamps.push(l) } }
     }
@@ -145,14 +147,14 @@ priv fn measure(mut s: Strip, id: i64) {
 }
 
 priv fn furnish_near(mut s: Stage) {
-    if (s.roll - s.furnished).abs() < 200.0 { return }
+    if !village(s) || (s.roll - s.furnished).abs() < 200.0 { return }
     s.furnished = s.roll
     let from = s.roll.to_f32() + s.world.left
     furnish(from - 800.0, from + s.w.to_f32() / s.unit + 800.0, mut s.props, mut s.lamps)
 }
 
 priv fn relight(mut s: Stage, unix: f64) {
-    s.world = World.new(s.w, s.h, s.left, s.full, s.place, unix)
+    s.world = World.new(s.world.scene, s.w, s.h, s.left, s.full, s.place, unix)
     s.roll = wander(unix, REACH, PACE)
     s.lit_at = unix
 }
@@ -162,8 +164,8 @@ pub fn settle(mut s: Stage, unix: f64) needs { std.tasks.Tasks } {
     s.furnished = -1000000.0
     furnish_near(mut s)
     let w = s.world
-    for n in 0..LAYERS {
-        let at = place_at(unix, n, s.unit, s.roll, s.left)
+    for n in 0..s.strips.len() {
+        let at = place_at(s.world.scene, unix, n, s.unit, s.roll, s.left)
         s.strips[n].at = at
         let wide = stride(s.strips[n])
         let ring = s.strips[n].ring
@@ -235,9 +237,9 @@ priv fn cast(mut s: Stage, share: f32) {
             let y = j.to_f32()
             let dx = (x - lx) / bh.to_f32()
             let dy = (y - ly) / bh.to_f32()
-            let fade = power * (-(dx * dx + dy * dy).sqrt() * 0.95).exp()
+            let fade = power * (-(dx * dx + dy * dy).sqrt() * 0.95).exp() * smooth(1120.0, 960.0, y * 8.0 / w.unit)
             let sum: f32 = 0.0
-            if fade > 0.004 && j * 8 < index(1120.0 * w.unit) {
+            if fade > 0.004 {
                 for k in 0..40 {
                     let t = (k.to_f32() + grain(i, j)) / 40.0 * 0.96
                     let u = x + (lx - x) * t
@@ -266,15 +268,15 @@ priv fn cast(mut s: Stage, share: f32) {
 
 priv fn open_at(strips: [Strip], x: u64, y: u64) -> f32 {
     let open: f32 = 1.0
-    for back in 0..LAYERS {
-        let n = LAYERS - 1 - back
+    for back in 0..strips.len() {
+        let n = strips.len() - 1 - back
         if y < strips[n].top || y >= strips[n].top + strips[n].rows { continue }
         let ring = strips[n].ring
         let col = every(strips[n].at + x.to_i64(), (ring * BLOCK).to_i64()).to_u64()
         if y < strips[n].first[col / BLOCK] { continue }
         if y >= strips[n].solid[col / BLOCK] { return 0.0 }
         let a = (strips[n].px[(y - strips[n].top) * (ring * BLOCK + BLOCK) + col] >> 24).to_f32() * 0.00392157
-        open *= 1.0 - (if n < 2 { 0.55 * a } else { a })
+        open *= 1.0 - (if strips[n].wind > 0.0 { 0.55 * a } else { a })
         if open < 0.01 { return 0.0 }
     }
     open
@@ -330,11 +332,12 @@ priv fn copy(src: [u32], from: u64, step: u64, mut out: [u32], to: u64, w: u64, 
 
 @overflow(wrap)
 priv fn compose(strips: [Strip], sky: [u32], sky_end: u64, rays: [f32], key: u32, w: u64, h: u64, y0: u64, y1: u64, mut out: [u32]) {
+    let deep = strips.len()
     let blocks = w / BLOCK
-    let first: Vec<u64> = Vec.filled(LAYERS * blocks, NEVER)
-    let solid: Vec<u64> = Vec.filled(LAYERS * blocks, NEVER)
-    let cols: Vec<u64> = Vec.filled(LAYERS * blocks, 0)
-    for n in 0..LAYERS {
+    let first: Vec<u64> = Vec.filled(deep * blocks, NEVER)
+    let solid: Vec<u64> = Vec.filled(deep * blocks, NEVER)
+    let cols: Vec<u64> = Vec.filled(deep * blocks, 0)
+    for n in 0..deep {
         let ring = strips[n].ring
         let at = every(strips[n].at, (ring * BLOCK).to_i64()).to_u64()
         for b in 0..blocks {
@@ -353,12 +356,12 @@ priv fn compose(strips: [Strip], sky: [u32], sky_end: u64, rays: [f32], key: u32
     let y = y0
     while y < y1 {
         for b in 0..blocks {
-            let sum: u64 = LAYERS
-            for back in 0..LAYERS {
-                let n = LAYERS - 1 - back
+            let sum: u64 = deep
+            for back in 0..deep {
+                let n = deep - 1 - back
                 if y + BAND <= first[n * blocks + b] || y < strips[n].top || y >= strips[n].top + strips[n].rows { continue }
                 if y >= solid[n * blocks + b] {
-                    sum = sum - LAYERS + n
+                    sum = sum - deep + n
                     break
                 }
                 sum += 16 << n
@@ -369,15 +372,15 @@ priv fn compose(strips: [Strip], sky: [u32], sky_end: u64, rays: [f32], key: u32
         while b < blocks {
             let sum = plan[b]
             let end = b + 1
-            while end < blocks && plan[end] == sum && joined(cols.view_of(), blocks, sum, end) { end += 1 }
+            while end < blocks && plan[end] == sum && joined(cols.view_of(), blocks, deep, sum, end) { end += 1 }
             let count = (end - b) * BLOCK
             let to = y * w + b * BLOCK
             let base = sum & 15
-            if base == LAYERS {
+            if base == deep {
                 let row = if y < sky_end { y } else { sky_end - BAND }
                 copy(sky, row * w + b * BLOCK, w, mut out, to, w, count)
             } else { copy(strips[base].px.view_of(), (y - strips[base].top) * stride(strips[base]) + cols[base * blocks + b], stride(strips[base]), mut out, to, w, count) }
-            for n in 0..LAYERS {
+            for n in 0..deep {
                 if (sum & (16 << n)) == 0 { continue }
                 cover(strips[n].px.view_of(), (y - strips[n].top) * stride(strips[n]) + cols[n * blocks + b], stride(strips[n]), mut out, to, w, count)
             }
@@ -388,10 +391,10 @@ priv fn compose(strips: [Strip], sky: [u32], sky_end: u64, rays: [f32], key: u32
     }
 }
 
-priv fn joined(cols: [u64], blocks: u64, sum: u64, b: u64) -> bool {
+priv fn joined(cols: [u64], blocks: u64, deep: u64, sum: u64, b: u64) -> bool {
     let base = sum & 15
-    if base < LAYERS && cols[base * blocks + b] != cols[base * blocks + b - 1] + BLOCK { return false }
-    for n in 0..LAYERS { if (sum & (16 << n)) != 0 && cols[n * blocks + b] != cols[n * blocks + b - 1] + BLOCK { return false } }
+    if base < deep && cols[base * blocks + b] != cols[base * blocks + b - 1] + BLOCK { return false }
+    for n in 0..deep { if (sum & (16 << n)) != 0 && cols[n * blocks + b] != cols[n * blocks + b - 1] + BLOCK { return false } }
     true
 }
 
@@ -429,9 +432,9 @@ pub fn tick(mut s: Stage, unix: f64) -> u64 needs { std.sys.Clock } {
     s.roll = wander(unix, REACH, PACE)
     furnish_near(mut s)
     let whole = s.ticks % 4 == 0 || s.world.flakes > 0.02
-    for n in 0..LAYERS {
-        if n < 5 && !whole { continue }
-        s.strips[n].at = place_at(unix, n, s.unit, s.roll, s.left)
+    for n in 0..s.strips.len() {
+        if s.strips[n].pace < 0.2 && !whole { continue }
+        s.strips[n].at = place_at(s.world.scene, unix, n, s.unit, s.roll, s.left)
         let from = s.strips[n].at / 16
         for k in 0..s.w / BLOCK + 1 {
             let id = from + k.to_i64()
@@ -439,7 +442,7 @@ pub fn tick(mut s: Stage, unix: f64) -> u64 needs { std.sys.Clock } {
         }
     }
     t = mark(mut s, 0, t)
-    if whole { pour(mut s) }
+    if whole && village(s) { pour(mut s) }
     t = mark(mut s, 1, t)
     renew(mut s)
     t = mark(mut s, 2, t)
@@ -469,7 +472,7 @@ pub fn tick(mut s: Stage, unix: f64) -> u64 needs { std.sys.Clock } {
 
 priv fn renew(mut s: Stage) {
     let across = s.w / BLOCK + 1
-    let all = across * LAYERS
+    let all = across * s.strips.len()
     let alt = arc_of(s.world.sy)
     let period: f64 = if alt > -20.0 && alt < 24.0 { 75.0 } else { 180.0 }
     s.owed += all.to_f64() / (period * RATE)
@@ -509,8 +512,26 @@ priv fn pour(mut s: Stage) {
     }
 }
 
+priv fn village(s: Stage) -> bool {
+    match s.world.scene {
+        Scene.Valley => true,
+        _ => false,
+    }
+}
+
 priv fn floor_of(s: Stage) -> u64 {
     let w = s.world
+    if !village(s) {
+        let best = s.h
+        for t in s.strips {
+            if t.pace < 0.2 { continue }
+            for k in 0..s.w / BLOCK + 1 {
+                let y = t.first[slot(t.at / 16 + k.to_i64(), t.ring)]
+                if y < best { best = y }
+            }
+        }
+        return best / BAND * BAND
+    }
     if w.flakes > 0.02 { return 0 }
     let best = index(690.0 * s.unit)
     let g = GROUND

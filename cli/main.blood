@@ -1,17 +1,19 @@
 namespace lull.cli
 
 @derive(cli.Command)
-@cli.Command(name: "lull", version: "0.1.1", about: "Screensavers lit by the real sun and moon")
+@cli.Command(name: "lull", version: "0.2.0", about: "Screensavers lit by the real sun and moon")
 pub enum Command {
     @cli.Command(help: "Save a picture as a PNG; no screen needed")
     Shot {
         @cli.Command(positional: true, help: "Where to write the PNG")
         out: str,
+        @cli.Command(help: "Which scene; see lull scenes", default: "valley")
+        scene: str,
         @cli.Command(help: "Moment to draw, in Unix seconds; 0 is now", default: "0")
         at: str,
-        @cli.Command(help: "Latitude", default: "51.48")
+        @cli.Command(help: "Latitude; worked out from the time zone if left out", default: "")
         lat: str,
-        @cli.Command(help: "Longitude", default: "0")
+        @cli.Command(help: "Longitude", default: "")
         lon: str,
         @cli.Command(help: "Pixels across", default: "2560")
         width: u64,
@@ -22,17 +24,39 @@ pub enum Command {
         @cli.Command(help: "Pixels across the whole picture; 0 means this screen is all of it", default: "0")
         full: u64,
     },
+    @cli.Command(help: "Save a scene in the morning, at noon, at dusk and at night, one above the other")
+    Sheet {
+        @cli.Command(positional: true, help: "Where to write the PNG")
+        out: str,
+        @cli.Command(help: "Which scene; see lull scenes", default: "valley")
+        scene: str,
+        @cli.Command(help: "Which day, as a moment in Unix seconds; 0 is today", default: "0")
+        at: str,
+        @cli.Command(help: "Latitude; worked out from the time zone if left out", default: "")
+        lat: str,
+        @cli.Command(help: "Longitude", default: "")
+        lon: str,
+        @cli.Command(help: "Pixels across; each picture is a third as tall", default: "1920")
+        width: u64,
+    },
+    @cli.Command(help: "List the scenes")
+    Scenes {
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
     @cli.Command(help: "Fill this screen until stopped")
     Play {
         @cli.Command(positional: true, help: "console for a machine with no desktop, desktop for a Wayland one")
         screen: str,
+        @cli.Command(help: "Which scene; see lull scenes", default: "valley")
+        scene: str,
         @cli.Command(help: "one, or left or right when two monitors share the picture", default: "one")
         side: str,
         @cli.Command(help: "Pixels hidden between two monitors", default: "120")
         gap: u64,
-        @cli.Command(help: "Latitude", default: "51.48")
+        @cli.Command(help: "Latitude; worked out from the time zone if left out", default: "")
         lat: str,
-        @cli.Command(help: "Longitude", default: "0")
+        @cli.Command(help: "Longitude", default: "")
         lon: str,
         @cli.Command(help: "console: the terminal to draw on", default: "8")
         vt: u64,
@@ -58,6 +82,8 @@ pub enum Command {
     },
     @cli.Command(help: "Measure how long frames take on this machine")
     Bench {
+        @cli.Command(help: "Which scene; see lull scenes", default: "valley")
+        scene: str,
         @cli.Command(help: "Moment to draw, in Unix seconds; 0 is now", default: "0")
         at: str,
         @cli.Command(help: "Frames to draw", default: "200")
@@ -71,6 +97,51 @@ pub struct Refused { pub why: str }
 
 priv fn number(text: str, name: str) -> f64 fails { Refused } {
     try { std.num.parse_f64(text)? } catch { std.Malformed { .. } => fail Refused { why: "$name must be a number, not '$text'" } }
+}
+
+@derive(std.Json)
+pub struct Card { pub name: str, pub what: str }
+
+priv fn cards() -> Vec<Card> {
+    let all: Vec<Card> = []
+    for s in lull.SCENES {
+        let a = lull.about(s)
+        all.push(Card { name: a.name.clone(), what: a.what.clone() })
+    }
+    all
+}
+
+priv fn pick(name: str) -> lull.Scene fails { Refused } {
+    for s in lull.SCENES { if lull.about(s).name == name { return s } }
+    fail Refused { why: "there is no scene called '$name'; lull scenes lists them" }
+}
+
+priv fn place(lat: str, lon: str) -> lull.Place needs { std.sys.Env, std.sys.Fs } fails { Refused } {
+    if lat == "" && lon == "" { return lull.host.here() }
+    if lat == "" || lon == "" { fail Refused { why: "give both --lat and --lon, or neither" } }
+    let found = lull.Place { lat: number(lat, "lat")?, lon: number(lon, "lon")? }
+    if found.lat.abs() > 90.0 || found.lon.abs() > 180.0 { fail Refused { why: "lat goes from -90 to 90 and lon from -180 to 180" } }
+    found
+}
+
+priv fn moments(now: f64, at: lull.Place) -> [f64; 4] {
+    let noon = now
+    let night = now
+    let start = now - 43200.0
+    for i in 0..288 {
+        let t = start + i.to_f64() * 300.0
+        let up = lull.heavens(t, at).sun.alt
+        if up > lull.heavens(noon, at).sun.alt { noon = t }
+        if up < lull.heavens(night, at).sun.alt { night = t }
+    }
+    let morning = noon
+    let dusk = noon
+    for i in 0..144 {
+        let far = i.to_f64() * 300.0
+        if lull.heavens(noon - far, at).sun.alt > 9.0 { morning = noon - far }
+        if lull.heavens(noon + far, at).sun.alt > -2.0 { dusk = noon + far }
+    }
+    [morning, noon, dusk, night]
 }
 
 priv fn moment(at: str) -> f64 needs { std.sys.Clock } fails { Refused } {
@@ -97,22 +168,39 @@ priv fn tell(now: lull.host.Status, json: bool) needs { std.sys.Stdio } fails { 
         std.sys.Stdio.write_out("\n")?
         return
     }
-    std.sys.Stdio.write_out("${now.stage} on the ${now.screen} (${now.side}), ${now.width} by ${now.height}\nsun ${now.sun_height} degrees up, moon ${now.moon_height}, ${now.moon_lit} lit\nlull ${now.version}, process ${now.pid}\n")?
+    std.sys.Stdio.write_out("${now.scene}, ${now.stage} on the ${now.screen} (${now.side}), ${now.width} by ${now.height}\nsun ${now.sun_height} degrees up, moon ${now.moon_height}, ${now.moon_lit} lit\nlull ${now.version}, process ${now.pid}\n")?
 }
 
 pub fn run(command: Command) -> () needs { std.sys.Host, std.tasks.Tasks, lull.host.Glue } fails { Refused, lull.host.Refused, std.os.Errno, std.Malformed, std.sys.IoError, image.Error } {
     match command {
-        Command.Shot { out, at, lat, lon, width, height, left, full } => {
+        Command.Shot { out, scene, at, lat, lon, width, height, left, full } => {
             let now = moment(at)?
-            let place = lull.Place { lat: number(lat, "lat")?, lon: number(lon, "lon")? }
-            let stage = lull.Stage.new(width, height, left.to_f32(), (if full == 0 { width } else { full }).to_f32(), place, now)
+            let stage = lull.Stage.new(pick(scene)?, width, height, left.to_f32(), (if full == 0 { width } else { full }).to_f32(), place(lat, lon)?, now)
             lull.settle(mut stage, now)
             lull.tick(mut stage, now)
             save(stage.frame.view_of(), stage.w, width, height, out)?
         },
-        Command.Play { screen, side, gap, lat, lon, vt, idle } => {
+        Command.Sheet { out, scene, at, lat, lon, width } => {
+            let chosen = pick(scene)?
+            let spot = place(lat, lon)?
+            let height = width / 3
+            let whole: Vec<u32> = []
+            let stride: u64 = 0
+            for t in moments(moment(at)?, spot) {
+                let stage = lull.Stage.new(chosen, width, height, 0.0, width.to_f32(), spot, t)
+                lull.settle(mut stage, t)
+                lull.tick(mut stage, t)
+                stride = stage.w
+                for p in stage.frame.view_of()[0..stage.w * height] { whole.push(p) }
+            }
+            save(whole.view_of(), stride, width, height * 4, out)?
+        },
+        Command.Scenes { json } => {
+            if json { std.sys.Stdio.write_out("${std.json.encode(cards())}\n")? } else { for c in cards() { std.sys.Stdio.write_out("${c.name}  ${c.what}\n")? } }
+        },
+        Command.Play { screen, scene, side, gap, lat, lon, vt, idle } => {
             if side != "one" && side != "left" && side != "right" { fail Refused { why: "side must be one, left or right, not '$side'" } }
-            let settings = lull.host.Settings { side: side.clone(), gap, place: lull.Place { lat: number(lat, "lat")?, lon: number(lon, "lon")? } }
+            let settings = lull.host.Settings { scene: pick(scene)?, side: side.clone(), gap, place: place(lat, lon)? }
             lull.host.Glue.catch_signals()?
             if screen == "desktop" {
                 lull.host.desktop(settings)?
@@ -125,9 +213,9 @@ pub fn run(command: Command) -> () needs { std.sys.Host, std.tasks.Tasks, lull.h
         Command.Status { json } => tell(lull.host.status()?, json)?,
         Command.Hide { r#for, json } => tell(lull.host.ask("${lull.host.unix() + r#for.to_f64()}", ["hidden", "away"])?, json)?,
         Command.Show { json } => tell(lull.host.ask("0", ["playing"])?, json)?,
-        Command.Bench { at, frames, out } => {
+        Command.Bench { scene, at, frames, out } => {
             let now = moment(at)?
-            let stage = lull.Stage.new(2560, 1440, 0.0, 5240.0, lull.Place { lat: 51.48, lon: 0.0 }, now)
+            let stage = lull.Stage.new(pick(scene)?, 2560, 1440, 0.0, 5240.0, lull.Place { lat: 51.48, lon: 0.0 }, now)
             let a = std.sys.Clock.now()
             lull.settle(mut stage, now)
             let b = std.sys.Clock.now()

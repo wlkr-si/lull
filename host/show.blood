@@ -5,6 +5,7 @@ pub struct Refused { pub code: str, pub why: str }
 @derive(std.Json)
 pub struct Told {
     pub version: str
+    pub scene: str
     pub pid: i32
     pub screen: str
     pub side: str
@@ -19,6 +20,7 @@ pub struct Told {
 @derive(std.Json)
 pub struct Status {
     pub version: str
+    pub scene: str
     pub pid: i32
     pub screen: str
     pub side: str
@@ -32,7 +34,7 @@ pub struct Status {
     pub moon_lit: f64
 }
 
-pub const VERSION: str = "0.1.1"
+pub const VERSION: str = "0.2.0"
 
 pub struct Show {
     pub stage: lull.Stage
@@ -76,7 +78,7 @@ pub fn called() -> bool needs { std.sys.Env, std.sys.Fs } {
 pub fn report(mut show: Show, stage: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Glue } fails { std.sys.IoError } {
     if show.said == stage { return }
     let told = Told {
-        version: VERSION, pid: Glue.pid(), screen: show.screen.clone(), side: show.side.clone(), stage: stage.clone(), since: unix().to_i64(),
+        version: VERSION, scene: lull.about(show.stage.world.scene).name, pid: Glue.pid(), screen: show.screen.clone(), side: show.side.clone(), stage: stage.clone(), since: unix().to_i64(),
         width: show.stage.w, height: show.stage.h, lat: show.stage.place.lat, lon: show.stage.place.lon,
     }
     put("status.json", std.json.encode(told))?
@@ -91,7 +93,7 @@ pub fn status() -> Status needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails
     if !(std.sys.Fs.exists("/proc/${told.pid}") ?? false) { return down()? }
     let sky = lull.heavens(unix(), lull.Place { lat: told.lat, lon: told.lon })
     Status {
-        version: told.version, pid: told.pid, screen: told.screen, side: told.side, stage: told.stage, since: told.since,
+        version: told.version, scene: told.scene, pid: told.pid, screen: told.screen, side: told.side, stage: told.stage, since: told.since,
         width: told.width, height: told.height, place: [told.lat, told.lon],
         sun_height: tenth(sky.sun.alt), moon_height: tenth(sky.moon.alt), moon_lit: (sky.lit * 100.0).round() / 100.0,
     }

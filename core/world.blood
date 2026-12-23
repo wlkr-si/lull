@@ -13,6 +13,7 @@ pub struct Lamp { pub x: f32, pub y: f32, pub r: f32, pub c: simd<f32, 4>, pub d
 
 @derive(Copy)
 pub struct World {
+    pub scene: Scene
     pub w: u64
     pub h: u64
     pub left: f32
@@ -694,10 +695,9 @@ priv fn ground(w: World, props: [Prop], lamps: [Lamp], x: f32, y: f32, side: f32
     Ink { c: std.simd.f32x4.min((halo + (four(1.0) - halo) * main.c * four(main.a)) / four(a), four(1.0)), a }
 }
 
-pub const LAYERS: u64 = 9
 pub const GROUND: u64 = 7
 
-pub fn ink(w: World, props: [Prop], lamps: [Lamp], layer: u64, x: f32, y: f32, side: f32) -> Ink {
+pub fn valley_ink(w: World, props: [Prop], lamps: [Lamp], layer: u64, x: f32, y: f32, side: f32) -> Ink {
     match layer {
         0 => cloud(w, x, y, 0, side),
         1 => cloud(w, x, y, 1, side),
@@ -711,10 +711,7 @@ pub fn ink(w: World, props: [Prop], lamps: [Lamp], layer: u64, x: f32, y: f32, s
     }
 }
 
-@derive(Copy)
-pub struct Span { pub top: f32, pub end: f32, pub pace: f32, pub shift: f32, pub wind: f32 }
-
-pub fn span(layer: u64) -> Span {
+pub fn valley_span(layer: u64) -> Span {
     match layer {
         0 => Span { top: 224.0, end: 616.0, pace: 0.03, shift: 0.0, wind: 1.5 },
         1 => Span { top: 0.0, end: 400.0, pace: 0.05, shift: 400.0, wind: 2.6 },
@@ -740,7 +737,7 @@ pub fn fall_at(x: f32) -> (f32, f32) {
     ((i + 0.3 + 0.4 * hash(id, 322)) * 1900.0 + half * 0.60, 420.0 + 90.0 * hash(id, 323))
 }
 
-pub fn World.new(w: u64, h: u64, left: f32, full: f32, place: Place, unix: f64) -> World {
+pub fn World.new(scene: Scene, w: u64, h: u64, left: f32, full: f32, place: Place, unix: f64) -> World {
     let unit = h.to_f32() / 1440.0
     let s = heavens(unix, place)
     let centre: f64 = if place.lat < 0.0 { 0.0 } else { 180.0 }
@@ -757,7 +754,7 @@ pub fn World.new(w: u64, h: u64, left: f32, full: f32, place: Place, unix: f64) 
     let year = season(unix, place)
     let day = alt > -5.0
     World {
-        w, h, left: left / unit, full: wide, unit, tone: tone(alt), sx, sy, mx, my,
+        scene, w, h, left: left / unit, full: wide, unit, tone: tone(alt), sx, sy, mx, my,
         lx: if day { sx } else { mx }, ly: if day { sy } else { my }, sun: smooth(-7.0, 6.0, alt), moon: s.lit.to_f32(),
         night: smooth(3.0, -7.0, alt), lit: s.lit.to_f32(), tilt: s.tilt.to_f32(), time: unix.rem_euclid(43200.0).to_f32(),
         snow: year.snow, fall: year.fall,

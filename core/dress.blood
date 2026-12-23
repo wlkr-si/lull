@@ -118,7 +118,7 @@ priv fn ripple(w: World, roll: f32, mut frame: [u32]) {
     }
 }
 
-pub fn dress(w: World, props: [Prop], lamps: [Lamp], roll: f32, from: u64, mut frame: [u32]) {
+pub fn valley_dress(w: World, props: [Prop], lamps: [Lamp], roll: f32, from: u64, mut frame: [u32]) {
     let wide = w.w.to_f32() / w.unit
     for p in props {
         if p.kind != 2 || p.x < roll - 220.0 || p.x > roll + wide + 220.0 { continue }
