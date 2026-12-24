@@ -104,8 +104,13 @@ int32_t lull_mac_open(void) {
         touched = CACurrentMediaTime() - unused(kCGAnyInputEventType);
         NSEventMask hands = NSEventMaskMouseMoved | NSEventMaskScrollWheel | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged |
                             NSEventMaskRightMouseDown | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDown | NSEventMaskOtherMouseDragged;
-        [NSEvent addGlobalMonitorForEventsMatchingMask:hands handler:^(NSEvent *e) {
+        void (^notice)(NSEvent *) = ^(NSEvent *e) {
             if (person(CGEventGetIntegerValueField(e.CGEvent, kCGEventSourceUnixProcessID))) back();
+        };
+        [NSEvent addGlobalMonitorForEventsMatchingMask:hands handler:notice];
+        [NSEvent addLocalMonitorForEventsMatchingMask:hands handler:^NSEvent *(NSEvent *e) {
+            notice(e);
+            return e;
         }];
         return 0;
     }
