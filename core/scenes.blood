@@ -1,9 +1,9 @@
 namespace lull
 
 @derive(Copy)
-pub enum Scene { Valley, Dunes }
+pub enum Scene { Valley, Dunes, Airlock }
 
-pub const SCENES: [Scene; 2] = [Scene.Valley, Scene.Dunes]
+pub const SCENES: [Scene; 3] = [Scene.Valley, Scene.Dunes, Scene.Airlock]
 
 @derive(Copy)
 pub struct Span { pub top: f32, pub end: f32, pub pace: f32, pub shift: f32, pub wind: f32 }
@@ -14,6 +14,7 @@ pub fn about(scene: Scene) -> About {
     match scene {
         Scene.Valley => About { name: "valley", what: "cottages, windmills and floating islands over crystal caves" },
         Scene.Dunes => About { name: "dunes", what: "striped tents, old ruins and sky lanterns in the desert" },
+        Scene.Airlock => About { name: "airlock", what: "astronauts and escaping air on a station drawn in dots, after the Blood website" },
     }
 }
 
@@ -26,6 +27,7 @@ pub fn layers(scene: Scene) -> u64 {
     match scene {
         Scene.Valley => 9,
         Scene.Dunes => 6,
+        Scene.Airlock => 5,
     }
 }
 
@@ -33,6 +35,7 @@ pub fn span(scene: Scene, layer: u64) -> Span {
     match scene {
         Scene.Valley => valley_span(layer),
         Scene.Dunes => dunes_span(layer),
+        Scene.Airlock => airlock_span(layer),
     }
 }
 
@@ -40,6 +43,7 @@ pub fn ink(w: World, props: [Prop], lamps: [Lamp], layer: u64, x: f32, y: f32, s
     match w.scene {
         Scene.Valley => valley_ink(w, props, lamps, layer, x, y, side),
         Scene.Dunes => dunes_ink(w, layer, x, y, side),
+        Scene.Airlock => airlock_ink(w, layer, x, y),
     }
 }
 
@@ -47,6 +51,7 @@ pub fn dress(w: World, props: [Prop], lamps: [Lamp], roll: f32, mut frame: [u32]
     match w.scene {
         Scene.Valley => valley_dress(w, props, lamps, roll, mut frame, mut undo),
         Scene.Dunes => dunes_dress(w, roll, mut frame, mut undo),
+        Scene.Airlock => airlock_dress(w, roll, mut frame, mut undo),
     }
 }
 
@@ -54,5 +59,34 @@ pub fn collect_dress(w: World, props: [Prop], lamps: [Lamp], roll: f32, mut out:
     match w.scene {
         Scene.Valley => valley_collect(w, props, lamps, roll, mut out),
         Scene.Dunes => dunes_collect(w, roll, mut out),
+        Scene.Airlock => airlock_collect(w, roll, mut out),
+    }
+}
+
+pub fn sky_end(scene: Scene) -> f32 {
+    match scene {
+        Scene.Airlock => 1440.0,
+        _ => 864.0,
+    }
+}
+
+pub fn sky_row(w: World, row: u64, mut part: [u32]) {
+    match w.scene {
+        Scene.Airlock => airlock_sky(w, row, mut part),
+        _ => heaven_row(w, row, mut part),
+    }
+}
+
+pub fn sky_stars(w: World, h: Heavens, place: Place, mut frame: [u32]) {
+    match w.scene {
+        Scene.Airlock => airlock_stars(w, h, place, mut frame),
+        _ => stars(w, h, place, mut frame),
+    }
+}
+
+pub fn shafts(scene: Scene) -> bool {
+    match scene {
+        Scene.Airlock => false,
+        _ => true,
     }
 }

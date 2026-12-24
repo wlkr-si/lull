@@ -314,6 +314,140 @@ priv fn push_spot(w: World, x: f32, y: f32, size: f32, halo: f32, hue: simd<f32,
     push_sprite(x, y, size, halo, lane(hue, 0), lane(hue, 1), lane(hue, 2), power, 0.0, 0.0, 0.0, mut out)
 }
 
+pub fn push_dash(w: World, x: f32, y: f32, half: f32, long: f32, dx: f32, dy: f32, hue: simd<f32, 4>, power: f32, tail: f32, mut out: Vec<f32>) {
+    if power < 0.004 { return }
+    let rad = long + half + 2.0
+    if x + rad < 0.0 || x - rad > w.w.to_f32() / w.unit || y + rad < 0.0 || y - rad > w.h.to_f32() / w.unit { return }
+    push_sprite(x, y, half, high(long, 0.01), lane(hue, 0), lane(hue, 1), lane(hue, 2), power, 3.0, dx, dy, mut out)
+    out[out.len() - 1] = tail
+}
+
+@overflow(wrap)
+priv fn dash(w: World, s: [f32], mut frame: [u32], mut undo: Undo) {
+    let (half, long, dx, dy, tail) = (s[2], s[3], s[9], s[10], s[11])
+    let u = w.unit
+    let px = s[0] * u
+    let py = s[1] * u
+    let bx = px - dx * long * u
+    let by = py - dy * long * u
+    let pad = (half + 1.5) * u
+    let gy0 = high_of(0, (low(py, by) - pad).floor().to_i64())
+    let gy1 = low_of(w.h.to_i64(), (high(py, by) + pad).ceil().to_i64())
+    let gx0 = high_of(0, (low(px, bx) - pad).floor().to_i64())
+    let gx1 = low_of(w.w.to_i64(), (high(px, bx) + pad).ceil().to_i64())
+    if gx0 >= gx1 || gy0 >= gy1 { return }
+    mark_bands(gy0.to_u64(), gy1.to_u64(), mut undo)
+    let (cr, cg, cb) = rgb_u32(rgb(s[4], s[5], s[6]))
+    let inv = 1.0 / u
+    let scale = 255.0 * s[7]
+    let whole = premul_rgb(cr, cg, cb, scale.to_u32_sat())
+    let near = high(0.0, half - 0.6) * high(0.0, half - 0.6)
+    let far = (half + 0.6) * (half + 0.6)
+    if dx.abs() > dy.abs() && half <= 6.0 {
+        let rise = dy / dx
+        let reach = (half + 0.7) / dx.abs() * u
+        for gx in gx0..gx1 {
+            let ox = gx.to_f32() + 0.5 - px
+            let mid = py + ox * rise
+            for gy in high_of(gy0, (mid - reach).floor().to_i64())..low_of(gy1, (mid + reach).ceil().to_i64()) {
+                let oy = gy.to_f32() + 0.5 - py
+                let a = dash_at(-(ox * dx + oy * dy) * inv, (ox * dy - oy * dx) * inv, half, long, tail)
+                let alpha = (a * scale).to_u32_sat()
+                if alpha == 0 { continue }
+                let at = gy.to_u64() * w.w + gx.to_u64()
+                let old = frame[at]
+                undo.at.push(at.to_u32())
+                undo.px.push(old)
+                frame[at] = lap(old, premul_rgb(cr, cg, cb, alpha))
+            }
+        }
+        return
+    }
+    for gy in gy0..gy1 {
+        let oy = (gy.to_f32() + 0.5 - py) * inv
+        let line = gy.to_u64() * w.w
+        if tail <= 0.0 && half > 6.0 {
+            let a = gx0
+            let b = gx1
+            while a < b {
+                let d2 = apart((a.to_f32() + 0.5 - px) * inv, oy, dx, dy, long)
+                if d2 <= near { break }
+                if d2 < far { rim(d2, half, scale, cr, cg, cb, line + a.to_u64(), mut frame, mut undo) }
+                a += 1
+            }
+            while b > a {
+                let d2 = apart((b.to_f32() - 0.5 - px) * inv, oy, dx, dy, long)
+                if d2 <= near { break }
+                if d2 < far { rim(d2, half, scale, cr, cg, cb, line + b.to_u64() - 1, mut frame, mut undo) }
+                b -= 1
+            }
+            for at in line + a.to_u64()..line + b.to_u64() {
+                let old = frame[at]
+                if old == whole { continue }
+                undo.at.push(at.to_u32())
+                undo.px.push(old)
+                frame[at] = whole
+            }
+            continue
+        }
+        let from = gx0
+        let to = gx1
+        if dy.abs() > 0.02 {
+            let mid = px + (oy * dx / dy) * u
+            let span = pad / dy.abs() + u
+            from = high_of(gx0, (mid - span).floor().to_i64())
+            to = low_of(gx1, (mid + span).ceil().to_i64())
+        }
+        for gx in from..to {
+            let ox = (gx.to_f32() + 0.5 - px) * inv
+            let a = dash_at(-(ox * dx + oy * dy), ox * dy - oy * dx, half, long, tail)
+            let alpha = (a * scale).to_u32_sat()
+            if alpha == 0 { continue }
+            let at = line + gx.to_u64()
+            let old = frame[at]
+            undo.at.push(at.to_u32())
+            undo.px.push(old)
+            frame[at] = lap(old, premul_rgb(cr, cg, cb, alpha))
+        }
+    }
+}
+
+@inline(always)
+priv fn apart(ox: f32, oy: f32, dx: f32, dy: f32, long: f32) -> f32 {
+    let back = -(ox * dx + oy * dy)
+    let side = ox * dy - oy * dx
+    let end = back - hold(back, 0.0, long)
+    end * end + side * side
+}
+
+@inline(always)
+priv fn rim(d2: f32, half: f32, scale: f32, r: u32, g: u32, b: u32, at: u64, mut frame: [u32], mut undo: Undo) {
+    let old = frame[at]
+    undo.at.push(at.to_u32())
+    undo.px.push(old)
+    frame[at] = lap(old, premul_rgb(r, g, b, (cut(d2.sqrt() - half, 1.2) * scale).to_u32_sat()))
+}
+
+@inline(always)
+priv fn dash_at(back: f32, side: f32, half: f32, long: f32, tail: f32) -> f32 {
+    if tail <= 0.0 {
+        let end = back - hold(back, 0.0, long)
+        return cut((end * end + side * side).sqrt() - half, 1.2)
+    }
+    let head = cut(high(back.abs(), side.abs()) - half, 1.0)
+    if back < 0.0 || back > long { return head }
+    high(head, cut(side.abs() - half * 0.62, 1.0) * tail * (1.0 - back / long))
+}
+
+pub fn draw_sprites(w: World, all: [f32], mut frame: [u32], mut undo: Undo) {
+    let i: u64 = 0
+    while i + 12 <= all.len() {
+        let s = all[i..i + 12]
+        if s[8] > 2.5 { dash(w, s, mut frame, mut undo) } else { spot(w, s[0], s[1], s[2], s[3], rgb(s[4], s[5], s[6]), s[7], mut frame, mut undo) }
+        i += 12
+    }
+}
+
 priv fn push_puff(w: World, x: f32, y: f32, r: f32, hue: simd<f32, 4>, power: f32, mut out: Vec<f32>) {
     if power < 0.004 { return }
     let rad = r + 3.0

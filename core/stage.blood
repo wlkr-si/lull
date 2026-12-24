@@ -160,7 +160,7 @@ pub fn Stage.new(scene: Scene, width: u64, height: u64, left: f32, full: f32, pl
         slide(mut made, scene, unix, unit, roll, left)
         strips.push(move made)
     }
-    let sky_rows = bound(index(864.0 * unit) / BAND * BAND, BAND, h)
+    let sky_rows = bound(index(sky_end(scene) * unit) / BAND * BAND, BAND, h)
     if sky_rows > back_end { back_end = sky_rows }
     let back_rows = if split > 0 && back_end > back_top { back_end - back_top } else { 0 }
     if back_rows == 0 { back_top = h }
@@ -324,12 +324,12 @@ priv fn sweep(w: World, all: [Prop], every_lamp: [Lamp], p: Patch, blocks: u64, 
 priv fn sky_rows(w: World, row0: u64, mut part: [u32]) {
     let wide = w.w
     for j in 0..part.len() / wide {
-        heaven_row(w, row0 + j, mut part[j * wide..(j + 1) * wide])
+        sky_row(w, row0 + j, mut part[j * wide..(j + 1) * wide])
     }
 }
 
 priv fn hang(mut s: Stage, unix: f64) {
-    stars(s.world, heavens(unix, s.place), s.place, mut s.draft)
+    sky_stars(s.world, heavens(unix, s.place), s.place, mut s.draft)
     std.mem.swap(mut s.sky, mut s.draft)
     s.sky_dirty = true
 }
@@ -357,6 +357,7 @@ priv fn shade(mut s: Stage, from: u64, to: u64) {
 }
 
 priv fn ray_power(w: World) -> f32 {
+    if !shafts(w.scene) { return 0.0 }
     mix(0.40, 0.60, w.sun) * smooth(980.0, 700.0, w.ly) * mix(w.lit, 1.0, w.sun)
 }
 

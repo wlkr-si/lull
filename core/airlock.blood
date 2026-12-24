@@ -1,0 +1,710 @@
+namespace lull
+
+const DOT: f32 = 8.0
+const LINE: f32 = 7.0
+const BERTH: f32 = 3552.0
+const FRAMES: f32 = 592.0
+const FIRST: f32 = 300.0
+const HATCH: f32 = 2076.0
+const PORT: f32 = 2668.0
+const STERN: f32 = 2736.0
+const DECK: f32 = 406.0
+const HULL: f32 = 714.0
+const AXIS: f32 = 766.5
+const ORBIT: f32 = 2620.0
+const SUIT: f32 = 58.0
+const PAPER: u32 = 0x0B0B0B
+const BONE: u32 = 0xF5F1E8
+const RED: u32 = 0xFF4259
+
+@derive(Copy)
+struct Tint { tone: f32, red: f32 }
+
+const DARK: Tint = Tint { tone: 0.0, red: 0.0 }
+
+pub fn airlock_span(layer: u64) -> Span {
+    match layer {
+        0 => Span { top: 40.0, end: 320.0, pace: 0.11, shift: 400.0, wind: 0.0 },
+        1 => Span { top: 0.0, end: 1080.0, pace: 0.03, shift: 0.0, wind: 0.0 },
+        2 => Span { top: 1160.0, end: 1440.0, pace: 0.30, shift: 0.0, wind: 0.0 },
+        3 => Span { top: 304.0, end: 1176.0, pace: 1.0, shift: 0.0, wind: 0.0 },
+        _ => Span { top: 1256.0, end: 1440.0, pace: 1.6, shift: 0.0, wind: 0.0 },
+    }
+}
+
+pub fn airlock_ink(w: World, layer: u64, x: f32, y: f32) -> Ink {
+    let (cx, cy) = seat_of(x, y)
+    let dx = x - cx
+    let dy = y - cy
+    let d = (dx * dx + dy * dy).sqrt()
+    match layer {
+        0 => satellite(w, cx, cy, d),
+        1 => body(w, x, y, cx, cy, d),
+        2 => regolith(x, y, cx, cy, d, 1),
+        3 => station(w, x, y, cx, cy, d),
+        _ => regolith(x, y, cx, cy, d, 0),
+    }
+}
+
+@inline(always)
+priv fn seat_of(x: f32, y: f32) -> (f32, f32) {
+    let row = (y / LINE).floor()
+    let off: f32 = if (row.to_i64() & 1) == 0 { 0.25 } else { 0.75 }
+    (((x / DOT - off + 0.5).floor() + off) * DOT, (row + 0.5) * LINE)
+}
+
+@inline(always)
+priv fn swell_of(tone: f32) -> f32 { if tone >= 0.98 { 6.0 } else { 0.7 + 3.5 * tone.sqrt() } }
+
+@inline(always)
+priv fn shade_of(t: Tint) -> simd<f32, 4> { blend(hex(PAPER), blend(hex(BONE), hex(RED), t.red), mix(0.26, 1.0, smooth(0.0, 0.62, t.tone)) * smooth(0.0, 0.034, t.tone)) }
+
+@inline(always)
+priv fn dotted(t: Tint, d: f32, solid: f32) -> Ink {
+    let k = if t.tone < 0.001 { 0.0 } else { cut(d - swell_of(t.tone), 1.4) }
+    if solid >= 1.0 { return Ink { c: blend(hex(PAPER), shade_of(t), k), a: 1.0 } }
+    lay(Ink { c: hex(PAPER), a: solid }, Ink { c: shade_of(t), a: k })
+}
+
+priv fn glyph(c: u8) -> u64 {
+    match c {
+        98 => 0x3E318BC21,
+        99 => 0x3A210B800,
+        100 => 0x7A318FA10,
+        101 => 0x383F8B800,
+        104 => 0x46319B421,
+        105 => 0x388421804,
+        108 => 0x388421086,
+        110 => 0x46319B400,
+        111 => 0x3A318B800,
+        112 => 0x85F18BC00,
+        114 => 0x4219B400,
+        115 => 0x3E0E0F800,
+        116 => 0x324213C42,
+        117 => 0x5B318C400,
+        58 => 0x8001000,
+        66 => 0x3E317C62F,
+        76 => 0x7C2108421,
+        79 => 0x3A318C62E,
+        68 => 0x3E318C62F,
+        69 => 0x7C217843F,
+        72 => 0x4631FC631,
+        78 => 0x4631CD671,
+        80 => 0x4217C62F,
+        84 => 0x10842109F,
+        _ => 0,
+    }
+}
+
+priv fn lettered(text: str, u: f32, v: f32) -> bool {
+    if u < 0.0 || v < 0.0 || v >= 8.0 { return false }
+    let i = (u / 6.0).floor()
+    let n = index(i)
+    if n >= text.len() { return false }
+    let col = index(u - i * 6.0)
+    if col > 4 { return false }
+    ((glyph(text.byte(n)) >> (index(v) * 5 + col)) & 1) == 1
+}
+
+priv fn stamp(text: str, x: f32, y: f32, size: f32) -> f32 {
+    let u = x / size
+    let v = y / size
+    if !lettered(text, u, v) { return 0.0 }
+    let ex = (u - u.floor() - 0.5).abs()
+    let ey = (v - v.floor() - 0.5).abs()
+    cut((high(ex, ey) - 0.44) * size, 1.0)
+}
+
+priv fn state_of(id: i64) -> u32 {
+    match every(id, 4) {
+        1 => 2,
+        3 => 1,
+        _ => 0,
+    }
+}
+
+priv fn moon_face(w: World, u: f32, v: f32) -> Tint {
+    let r2 = u * u + v * v
+    if r2 > 1.0 { return DARK }
+    let z = (1.0 - r2).sqrt()
+    let turn = 2.0 * w.lit - 1.0
+    let edge = high(0.0, 1.0 - turn * turn).sqrt()
+    globe(u, v, z, edge * 0.94 * w.grow, edge * 0.34, turn, 721, w.shadow)
+}
+
+priv fn globe(u: f32, v: f32, z: f32, sx: f32, sy: f32, sz: f32, seed: u32, red: f32) -> Tint {
+    let nx = u
+    let ny = v
+    let nz = z
+    let bare = 0.84 + 0.30 * smooth(0.35, 0.65, noise(u * 2.1 + 7.0, v * 2.1 + 3.0, seed)) - 0.26 * smooth(0.45, 0.70, noise(u * 3.4 + 1.0, v * 3.4 + 9.0, seed + 1))
+    for n in 0..17 {
+        let id = n.to_i64()
+        let ang = hash(id, seed + 2) * 6.2831853
+        let far = hash(id, seed + 3).sqrt() * 0.92
+        let cx = far * ang.cos()
+        let cy = far * ang.sin()
+        let cz = high(0.0, 1.0 - far * far).sqrt()
+        let size = 0.06 + 0.17 * hash(id, seed + 4) * hash(id, seed + 5)
+        let ex = (u - cx) / size
+        let ey = (v - cy) / size
+        let ez = (z - cz) / size
+        let q = (ex * ex + ey * ey + ez * ez).sqrt()
+        if q > 1.35 { continue }
+        if q < 0.9 {
+            nx -= ex * 0.95
+            ny -= ey * 0.95
+            bare -= 0.20
+        } else {
+            let k = smooth(1.35, 1.0, q)
+            nx += ex * 0.55 * k
+            ny += ey * 0.55 * k
+            bare += 0.12 * k
+        }
+    }
+    let long = (nx * nx + ny * ny + nz * nz).sqrt()
+    let flat = high(0.0, (u * sx + v * sy + z * sz) * 3.0)
+    let lit = high(0.0, (nx * sx + ny * sy + nz * sz) / long) * low(1.0, flat)
+    Tint { tone: hold((0.012 + lit.sqrt()) * bare * (1.0 - 0.45 * red), 0.0, 0.96), red }
+}
+
+priv fn wanderer(x: f32, y: f32, cx: f32, cy: f32, d: f32) -> Ink {
+    let gap: f32 = 655.0
+    let i = (x / gap).floor()
+    let id = i.to_i64()
+    let r = 30.0 + 44.0 * hash(id, 715) * hash(id, 716)
+    let ox = (i + 0.2 + 0.6 * hash(id, 717)) * gap
+    let oy = 590.0 + 380.0 * hash(id, 718)
+    let px = x - ox
+    let py = y - oy
+    let far = (px * px + py * py).sqrt() - r
+    if far > 3.0 { return CLEAR }
+    let u = (cx - ox) / r
+    let v = (oy - cy) / r
+    let r2 = u * u + v * v
+    let lit = if r2 > 1.0 { 0.0 } else { 0.004 + high(0.0, u * -0.84 + v * 0.42 + (1.0 - r2).sqrt() * 0.20) }
+    let tone = lit.sqrt() * (0.50 + 0.30 * noise(u * 2.6 + id.to_f32(), v * 2.6, 719))
+    dotted(Tint { tone, red: if hash(id, 720) < 0.22 { 1.0 } else { 0.0 } }, d, cut(far, 1.6))
+}
+
+priv fn body(w: World, x: f32, y: f32, cx: f32, cy: f32, d: f32) -> Ink {
+    if y > 520.0 { return wanderer(x, y, cx, cy, d) }
+    let i = (x / ORBIT).floor()
+    let id = i.to_i64()
+    let ox = (i + 0.40 + 0.24 * hash(id, 711)) * ORBIT
+    if every(id, 2) == 0 {
+        let r: f32 = 204.0
+        let oy: f32 = 236.0
+        let px = x - ox
+        let py = y - oy
+        let gap = (px * px + py * py).sqrt() - r
+        if gap > 8.0 { return CLEAR }
+        return dotted(moon_face(w, (cx - ox) / r, (oy - cy) / r), d, cut(gap, 1.6))
+    }
+    let r: f32 = 116.0
+    let oy: f32 = 192.0
+    if (x - ox).abs() > 310.0 { return CLEAR }
+    let (s, c) = (0.96106f32, 0.27636f32)
+    let ring = ringed((cx - ox) / r, (cy - oy) / r, s, c)
+    let bx = (x - ox) / r
+    let by = (y - oy) / r
+    let gap = ((bx * bx + by * by).sqrt() - 1.0) * r
+    let u = (cx - ox) / r
+    let v = (oy - cy) / r
+    let r2 = u * u + v * v
+    let before = (cy - oy) * s + (cx - ox) * c > 0.0
+    if ring.tone > 0.0 && (before || r2 > 1.0) { return dotted(ring, d, if gap < 0.0 { 1.0 } else { 0.0 }) }
+    if gap > 4.0 { return CLEAR }
+    if r2 > 1.0 { return Ink { c: hex(PAPER), a: cut(gap, 1.6) } }
+    let z = (1.0 - r2).sqrt()
+    let lit = high(0.0, u * -0.74 + v * 0.40 + z * 0.54)
+    let band = (u * c + v * s) * 5.2 + 0.5 * noise(u * 2.0, v * 5.0, 731)
+    let tone = lit.sqrt() * (0.50 + 0.42 * smooth(-0.35, 0.35, (band * 2.6).sin()))
+    dotted(Tint { tone, red: 0.0 }, d, cut(gap, 1.6))
+}
+
+priv fn ringed(u: f32, v: f32, s: f32, c: f32) -> Tint {
+    let along = u * s - v * c
+    let across = (u * c + v * s) / 0.26
+    let q = (along * along + across * across).sqrt()
+    if q < 1.42 || q > 2.40 { return DARK }
+    if q > 1.96 && q < 2.06 { return DARK }
+    let shade = if along > 0.2 && across < 0.0 && across.abs() < 1.0 { 0.15 } else { 1.0 }
+    if q > 2.06 && q < 2.22 { return Tint { tone: 0.62 * shade, red: 1.0 } }
+    Tint { tone: (0.34 + 0.30 * noise(q * 14.0, 3.0, 733)) * shade, red: 0.0 }
+}
+
+priv fn satellite(w: World, x: f32, y: f32, d: f32) -> Ink {
+    let gap: f32 = 1730.0
+    let i = (x / gap).floor()
+    let id = i.to_i64()
+    let dx = x - (i + 0.2 + 0.6 * hash(id, 741)) * gap
+    let dy = y - 96.0 - 190.0 * hash(id, 742)
+    let ax = dx.abs()
+    let ay = dy.abs()
+    let tone: f32 = 0.0
+    if ax < 19.0 && ay < 25.0 { tone = if dx < 0.0 { 0.80 } else { 0.42 } }
+    if ax < 78.0 && ay < 4.0 { tone = 0.50 }
+    if ax > 31.0 && ax < 104.0 && ay < 18.0 { tone = if every(((ax - 31.0) / DOT).floor().to_i64(), 3) == 2 { 0.02 } else { 0.40 } }
+    if ax < 4.0 && dy < 0.0 && ay < 46.0 { tone = 0.50 }
+    if tone <= 0.0 { return CLEAR }
+    dotted(Tint { tone: tone * mix(0.70, 1.0, w.sun), red: 0.0 }, d, 1.0)
+}
+
+priv fn ridge(x: f32, near: u32) -> f32 {
+    if near == 0 { return 1410.0 - 84.0 * curve(x / 460.0, 751) - 30.0 * tent(x / 96.0, 752) }
+    let peak = tent(x / 310.0, 753)
+    1300.0 - 82.0 * peak * peak - 26.0 * tent(x / 83.0, 754) - 8.0 * tent(x / 31.0, 755)
+}
+
+priv fn regolith(x: f32, y: f32, cx: f32, cy: f32, d: f32, far: u32) -> Ink {
+    let edge = ridge(x, far)
+    if y < edge - 5.0 { return CLEAR }
+    let top = ridge(cx, far)
+    let deep = cy - top
+    let tone = if deep < 0.0 { 0.0 } else if deep < LINE { 0.40 } else { 0.17 * (-deep / 70.0).exp() + 0.03 }
+    let gap: f32 = if far == 1 { 250.0 } else { 430.0 }
+    let i0 = (cx / gap).floor()
+    for n in 0..3 {
+        let id = (i0 + n.to_f32() - 1.0).to_i64()
+        let rx = gap * (0.16 + 0.24 * hash(id, 761 + far))
+        let ox = (i0 + n.to_f32() - 0.8 + 0.6 * hash(id, 763 + far)) * gap
+        let oy = ridge(ox, far) + 30.0 + 90.0 * hash(id, 765 + far)
+        let ex = (cx - ox) / rx
+        let ey = (cy - oy) / (rx * 0.24)
+        let q = (ex * ex + ey * ey).sqrt()
+        if q > 1.0 || deep < LINE { continue }
+        tone = if q > 0.74 { if ey > 0.0 { 0.40 } else { 0.18 } } else { 0.02 + 0.10 * smooth(-0.4, 0.8, ey) }
+    }
+    if far == 0 { tone *= 0.80 }
+    dotted(Tint { tone, red: 0.0 }, d, cut(edge - y, 1.6))
+}
+
+priv fn station(w: World, x: f32, y: f32, cx: f32, cy: f32, d: f32) -> Ink {
+    let i = (x / BERTH).floor()
+    let id = i.to_i64()
+    let base = i * BERTH
+    let lx = x - base
+    let gx = cx - base
+    if y < DECK { return topside(w, id, lx, y, gx, cy, d) }
+    if y >= DECK + HULL { return if state_of(id) == 0 { verdict(lx - HATCH, y - DECK - HULL) } else { CLEAR } }
+    if lx > STERN + 4.0 { return CLEAR }
+    if gx < 0.0 || gx > STERN { return CLEAR }
+    let t = plating(w, id, gx, ((cy - DECK) / LINE).floor())
+    let far = if y > DECK + 17.0 * LINE && y < DECK + 87.0 * LINE { porthole(id, lx, y - DECK) } else { 999.0 }
+    if far < -7.0 { return CLEAR }
+    dotted(t, d, cut(-far - 6.0, 1.6))
+}
+
+priv fn verdict(x: f32, y: f32) -> Ink {
+    let edge = high(high(-74.0 - x, x - 132.0), high(12.0 - y, y - 50.0)) + 1.6 * tent(x / 13.0, 791) * (if y < 31.0 { 1.0 } else { -1.0 })
+    if edge < 1.0 {
+        let word = stamp("BOTH OPEN", x + 65.0, y - 19.0, 3.5)
+        return Ink { c: blend(hex(0xD9223C), hex(PAPER), word), a: cut(edge, 1.4) }
+    }
+    let step = hold(((x - 184.0) / 112.0 + 0.5).floor(), 0.0, 4.0)
+    let ex = x - 184.0 - step * 112.0
+    let ey = y - 31.0
+    let node = (ex * ex + ey * ey).sqrt() - (if step > 3.5 { 14.0 } else { 7.5 })
+    let line = high(ey.abs() - 1.8, high(184.0 - x, x - 632.0))
+    Ink { c: hex(0xD9223C), a: cut(low(node, line), 1.2) }
+}
+
+priv fn topside(w: World, id: i64, lx: f32, y: f32, gx: f32, gy: f32, d: f32) -> Ink {
+    let state = state_of(id)
+    for k in 0..2 {
+        let at = if k == 0 { HATCH } else { PORT }
+        let dx = lx - at
+        if dx.abs() > 160.0 { continue }
+        if dx.abs() < 3.5 && y > DECK - 46.0 && y < DECK - 5.0 { return Ink { c: hex(RED), a: cut(dx.abs() - 1.8, 1.0) } }
+        let open = state == 0 || (state == 1 && k == 1) || (state == 2 && k == 0)
+        let wide = (if open { 11.0 } else { 13.0 }) * 21.0 - 3.5
+        let from = dx + wide * 0.5
+        let v = y - DECK + 88.0
+        if v < -9.0 || v > 32.0 || from < -10.0 || from > wide + 10.0 { continue }
+        let name = stamp(if k == 0 { "inner:" } else { "outer:" }, from, v, 3.5)
+        if name > 0.0 { return Ink { c: blend(hex(PAPER), hex(BONE), name), a: 1.0 } }
+        let said = stamp(if open { "open" } else { "closed" }, from - 147.0, v, 3.5)
+        if said > 0.0 { return Ink { c: blend(hex(PAPER), if open { hex(RED) } else { hex(BONE) }, said), a: 1.0 } }
+        return Ink { c: hex(PAPER), a: 1.0 }
+    }
+    let up = DECK - gy
+    let tone: f32 = 0.0
+    let n = (gx / 740.0).floor()
+    let kid = id * 8 + n.to_i64()
+    let mast = (n + 0.3 + 0.4 * hash(kid, 771)) * 740.0
+    let ex = gx - mast
+    if gx > STERN - 760.0 || gx < 40.0 { return CLEAR }
+    let kind = hash(kid, 772)
+    if kind < 0.40 {
+        if ex.abs() < 5.0 && up < 92.0 { tone = 0.70 }
+        if ex.abs() < 22.0 && (up - 40.0).abs() < 4.0 { tone = 0.60 }
+        if ex.abs() < 13.0 && (up - 62.0).abs() < 4.0 { tone = 0.60 }
+        if ex.abs() < 26.0 && up < 9.0 { tone = 0.80 }
+    } else if kind < 0.72 {
+        let px = ex * 0.80 + (up - 46.0) * 0.60
+        let py = (up - 46.0) * 0.80 - ex * 0.60
+        if py > px * px / 58.0 - 14.0 && py < 4.0 && px.abs() < 34.0 { tone = 0.42 + 0.5 * hold(px / 60.0 + 0.4, 0.0, 1.0) }
+        if ex.abs() < 6.0 && up < 40.0 { tone = 0.55 }
+        if ex.abs() < 30.0 && up < 9.0 { tone = 0.80 }
+    } else {
+        let half = 96.0 - high(0.0, up - 20.0) * 1.2
+        if ex.abs() < half && up < 34.0 { tone = if ((ex / 24.0).floor().to_i64() & 1) == 0 { 0.52 } else { 0.24 } }
+        if ex.abs() < half && up > 28.0 && up < 35.0 { tone = 0.90 }
+    }
+    if tone <= 0.0 { return CLEAR }
+    dotted(Tint { tone: tone * mix(0.62, 1.0, w.sun), red: 0.0 }, d, 0.0)
+}
+
+priv fn bulkhead(row: f32, dx: f32, stern: bool) -> f32 {
+    let ax = if stern && dx > 0.0 { 0.0 } else { dx.abs() }
+    let lean = low(row - 16.0, 86.0 - row)
+    if lean < 0.0 { return 172.0 - ax }
+    if lean > 15.0 { return -1.0 }
+    164.0 - lean * 6.5 - ax
+}
+
+priv fn plating(w: World, id: i64, x: f32, row: f32) -> Tint {
+    let day = mix(0.58, 1.0, w.sun)
+    if row < 1.0 || row >= 101.0 { return Tint { tone: if row < 1.0 { 1.0 } else { 0.66 }, red: 0.0 } }
+    let k = hold(((x - FIRST) / FRAMES + 0.5).floor(), 0.0, 4.0)
+    let dx = x - FIRST - k * FRAMES
+    let stern = k > 3.5
+    let within = bulkhead(row, dx, stern)
+    let upper = row < 51.0
+    if x < 56.0 {
+        if x < 9.0 || x > 47.0 { return Tint { tone: 1.0, red: 0.0 } }
+        return Tint { tone: 0.42 * day, red: 0.0 }
+    }
+    if within >= 0.0 {
+        let lean = low(row - 16.0, 86.0 - row)
+        if dx.abs() > 66.0 {
+            if lean < 0.0 && dx.abs() > 163.0 { return DARK }
+            if lean >= 0.0 && within < 8.5 { return Tint { tone: 1.0, red: 0.0 } }
+            let fall = if upper { row / 34.0 } else { (101.0 - row) / 40.0 }
+            return Tint { tone: (if upper { mix(0.44, 0.16, fall) } else { mix(0.10, 0.26, 1.0 - fall) }) * day, red: 0.0 }
+        }
+        if lean >= 14.0 { return Tint { tone: 1.0, red: 0.0 } }
+        return pillar(dx, row, upper, day)
+    }
+    if row >= 31.0 && row < 71.0 && dx.abs() < 53.0 && shut(id, k) {
+        if (row - 50.5).abs() < 1.0 { return Tint { tone: 0.9, red: 1.0 } }
+        if dx.abs() < 11.0 { return Tint { tone: 0.06, red: 0.0 } }
+        return Tint { tone: (0.62 - 0.006 * (row - 31.0)) * day, red: 0.0 }
+    }
+    if row < 15.0 || row >= 89.0 { return panel(id, k, x, dx, row, day) }
+    if row < 17.0 || row >= 87.0 { return Tint { tone: 1.0, red: 0.0 } }
+    cabin(w, id, k, x, row)
+}
+
+priv fn shut(id: i64, k: f32) -> bool {
+    let state = state_of(id)
+    (state == 1 && k == 3.0) || (state == 2 && k == 4.0)
+}
+
+priv fn pillar(dx: f32, row: f32, upper: bool, day: f32) -> Tint {
+    let ax = dx.abs()
+    if ax < 11.0 || ax > 53.0 { return Tint { tone: 0.03, red: 0.0 } }
+    let ex = ax - 32.0
+    let ey = if upper { row - 9.0 } else { row - 92.0 }
+    if ex.abs() < 15.0 && ey.abs() < 2.6 {
+        let point = if upper { ey + 1.5 } else { 1.5 - ey }
+        return Tint { tone: if ex.abs() < 9.5 - point * 3.4 && ey.abs() < 1.6 { 1.0 } else { 0.0 }, red: 0.0 }
+    }
+    if upper { return Tint { tone: (if row < 7.0 { 0.96 } else { mix(0.72, 0.46, row / 31.0) }) * day, red: 0.0 } }
+    Tint { tone: (if row > 87.0 && row < 97.0 { 0.44 } else { 0.24 }) * day, red: 0.0 }
+}
+
+priv fn panel(id: i64, k: f32, x: f32, dx: f32, row: f32, day: f32) -> Tint {
+    if row >= 89.0 {
+        if row < 90.0 { return DARK }
+        if row < 92.0 { return Tint { tone: 0.62 * day, red: 0.0 } }
+        return Tint { tone: 0.30 * mix(1.0, 0.25, (row - 92.0) / 9.0) * day, red: 0.0 }
+    }
+    let bay = ((x - FIRST) / FRAMES).floor()
+    let mid = FIRST + (bay + 0.5) * FRAMES
+    if every(bay.to_i64() + id, 4) == 1 && x > FIRST && (x - mid).abs() < 132.0 {
+        let u = ((x - mid + 112.0) / DOT).floor()
+        return if row < 15.0 && row > 0.0 && lettered("BLOOD", u, ((row - 1.0) * 0.5).floor()) { Tint { tone: 0.97, red: 1.0 } } else { Tint { tone: 0.04, red: 0.0 } }
+    }
+    if row >= 10.0 && row < 12.0 { return Tint { tone: 0.62 * day, red: 0.0 } }
+    if row >= 8.0 { return Tint { tone: 0.03, red: 0.0 } }
+    let glow = 0.62 + 0.32 * noise(x / 60.0, row / 3.0, 781)
+    Tint { tone: glow * day, red: 0.0 }
+}
+
+priv fn porthole(id: i64, x: f32, y: f32) -> f32 {
+    let bay = ((x - FIRST) / FRAMES).floor()
+    if bay < 0.0 || bay > 2.0 { return 999.0 }
+    let fit = hash(id * 8 + bay.to_i64(), 783)
+    if fit > 0.68 { return 999.0 }
+    let ex = x - FIRST - (bay + 0.5) * FRAMES
+    let ey = y - 41.0 * LINE
+    if fit > 0.36 { return (ex * ex + ey * ey).sqrt() - 92.0 }
+    let px = ex.abs() - 98.0
+    (px * px + ey * ey).sqrt() - 62.0
+}
+
+priv fn cabin(w: World, id: i64, k: f32, x: f32, row: f32) -> Tint {
+    let mid = FIRST + (((x - FIRST) / FRAMES).floor() + 0.5) * FRAMES
+    let ex = (x - mid) / 210.0
+    let down = (row - 17.0) / 70.0
+    let bay = ((x - FIRST) / FRAMES).floor()
+    if bay == 2.0 {
+        let ring = (((x - 1676.0) / DOT) * ((x - 1676.0) / DOT) + (row - 86.0) * (row - 86.0) * 0.80).sqrt()
+        if ring < 3.4 { return Tint { tone: if ring < 1.6 { 0.0 } else { 0.92 }, red: 0.0 } }
+    }
+    let far = porthole(id, x, (row + 0.5) * LINE)
+    if far < 12.0 { return Tint { tone: if far > 2.0 { 0.62 * mix(0.8, 1.0, w.sun) } else { 0.10 }, red: 0.0 } }
+    let glow = (-ex * ex).exp() * (0.24 * smooth(0.9, 0.0, down) * smooth(0.0, 0.10, down) + 0.03)
+    Tint { tone: glow * mix(1.25, 1.0, w.sun) + 0.010 * smooth(1.6, 0.4, ex.abs()), red: 0.0 }
+}
+
+pub fn airlock_sky(w: World, row: u64, mut part: [u32]) {
+    for i in 0..w.w { part[i] = pack(hex(PAPER), 0.5, 255) }
+}
+
+pub fn airlock_stars(w: World, h: Heavens, place: Place, mut frame: [u32]) {
+    let lat = place.lat * RAD
+    let centre: f64 = if place.lat < 0.0 { 0.0 } else { 180.0 }
+    for s in STARS {
+        let mag = ((s >> 8) & 255).to_f32() / 32.0 - 1.6
+        if mag > 4.9 { continue }
+        let ra = (s >> 32).to_f64() / 65535.0 * 360.0 * RAD
+        let dec = (((s >> 16) & 65535).to_f64() / 65535.0 * 180.0 - 90.0) * RAD
+        let at = horizontal(ra, dec, h.sidereal, lat)
+        if at.alt < -24.0 { continue }
+        let a = ((at.az - centre + 180.0).rem_euclid(360.0) - 180.0).to_f32()
+        let warm = (s & 255).to_f32() * 0.01 - 0.4
+        let bright = hold((5.4 - mag) / 5.6, 0.10, 1.0)
+        star(w, w.full * 0.5 + a * w.full / 240.0 - w.left, arc(at.alt.to_f32()), 0.9 + 2.0 * bright, if warm > 1.35 { hex(RED) } else { hex(BONE) }, 0.22 + 0.78 * bright, mut frame)
+    }
+}
+
+priv fn star(w: World, x: f32, y: f32, half: f32, hue: simd<f32, 4>, power: f32, mut frame: [u32]) {
+    let px = x * w.unit
+    let py = y * w.unit
+    let size = half * w.unit
+    let reach = (size + 1.0).ceil().to_i64()
+    for j in -reach..reach + 1 {
+        for i in -reach..reach + 1 {
+            let gx = px.floor().to_i64() + i
+            let gy = py.floor().to_i64() + j
+            if gx < 0 || gy < 0 || gx >= w.w.to_i64() || gy >= w.h.to_i64() { continue }
+            let at = gy.to_u64() * w.w + gx.to_u64()
+            if at >= frame.len() { continue }
+            let a = hold(size + 0.5 - (gx.to_f32() + 0.5 - px).abs(), 0.0, 1.0) * hold(size + 0.5 - (gy.to_f32() + 0.5 - py).abs(), 0.0, 1.0) * power
+            if a <= 0.0 { continue }
+            frame[at] = pack(blend(unpack(frame[at]), hue, a), 0.5, 255)
+        }
+    }
+}
+
+pub fn airlock_dress(w: World, roll: f32, mut frame: [u32], mut undo: Undo) {
+    let all: Vec<f32> = Vec.with_capacity(49152)
+    airlock_collect(w, roll, mut all)
+    draw_sprites(w, all.view_of(), mut frame, mut undo)
+}
+
+pub fn airlock_collect(w: World, roll: f32, mut out: Vec<f32>) {
+    let wide = w.w.to_f32() / w.unit
+    let i = (roll / BERTH).floor() - 1.0
+    while i * BERTH < roll + wide {
+        berth(w, i.to_i64(), i * BERTH - roll, wide, mut out)
+        i += 1.0
+    }
+}
+
+priv fn berth(w: World, id: i64, at: f32, wide: f32, mut out: Vec<f32>) {
+    let state = state_of(id)
+    beacons(w, id, at, mut out)
+    if state == 0 { gale(w, id, at, mut out) } else { hush(w, id, at, state, mut out) }
+    let t = w.time
+    let p = hash(id, 801) * 6.2831853
+    if state == 0 {
+        let x = 2384.0 + 74.0 * (t * 0.13 + p).sin() + 9.0 * (t * 0.71 + p).sin()
+        let y = AXIS + 34.0 * (t * 0.19 + p * 2.0).sin() + 7.0 * (t * 0.93).sin()
+        let lean = 0.58 + 0.16 * (t * 0.23 + p).sin() + 0.04 * (t * 0.83).sin()
+        line_to(w, at, 1676.0, DECK + 610.0, 1770.0, AXIS - 34.0, x - 30.0, y + 14.0, t, mut out)
+        suited(w, at, x, y, lean, t * 0.6 + p, 1.0, wide, mut out)
+    } else {
+        let x = 1188.0 + 60.0 * (t * 0.05 + p).sin()
+        let y = AXIS + 26.0 * (t * 0.17 + p).sin()
+        suited(w, at, x, y, 0.10 * (t * 0.11 + p).sin(), t * 0.35 + p, if (id & 1) == 0 { 1.0 } else { -1.0 }, wide, mut out)
+    }
+    let ox = 3150.0 + 70.0 * (t * 0.043 + p).sin()
+    let oy = 572.0 + 48.0 * (t * 0.061 + p * 1.7).sin()
+    line_to(w, at, STERN, DECK + 30.0, 2900.0, 366.0 + 40.0 * (t * 0.09).sin(), ox, oy, t, mut out)
+    suited(w, at, ox, oy, t * 0.052 + p, t * 0.27 + p, 1.0, wide, mut out)
+}
+
+priv fn beacons(w: World, id: i64, at: f32, mut out: Vec<f32>) {
+    for n in 0..4 {
+        let kid = id * 8 + n.to_i64()
+        if hash(kid, 772) >= 0.40 { continue }
+        let x = (n.to_f32() + 0.3 + 0.4 * hash(kid, 771)) * 740.0
+        if x > STERN - 760.0 { continue }
+        let beat = (w.time * 0.9 + hash(kid, 773) * 6.0).sin()
+        push_spot(w, at + x, DECK - 98.0, 3.6, 34.0, hex(RED), mix(0.22, 1.0, smooth(0.35, 0.95, beat)), mut out)
+    }
+}
+
+priv fn line_to(w: World, at: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, t: f32, mut out: Vec<f32>) {
+    let px = x0
+    let py = y0
+    for n in 1..33 {
+        let k = n.to_f32() / 32.0
+        let j = 1.0 - k
+        let sway = 5.0 * (k * 9.0 - t * 1.7).sin() * k * j * 4.0
+        let x = j * j * x0 + 2.0 * j * k * x1 + k * k * x2
+        let y = j * j * y0 + 2.0 * j * k * y1 + k * k * y2 + sway
+        let long = high(0.01, ((x - px) * (x - px) + (y - py) * (y - py)).sqrt())
+        push_dash(w, at + x, y, 2.6, long, (x - px) / long, (y - py) / long, hex(RED), 1.0, 0.0, mut out)
+        px = x
+        py = y
+    }
+}
+
+priv fn throat(x: f32) -> f32 {
+    if x > STERN { return 128.0 + 0.30 * (x - STERN) }
+    let k = hold(((x - FIRST) / FRAMES + 0.5).floor(), 0.0, 4.0)
+    128.0 + 90.0 * smooth(52.0, 236.0, (x - FIRST - k * FRAMES).abs())
+}
+
+priv fn gale(w: World, id: i64, at: f32, mut out: Vec<f32>) {
+    let run: f32 = 3700.0
+    if at + run < 0.0 || at > w.w.to_f32() / w.unit { return }
+    for n in 0..430 {
+        let kid = id * 512 + n.to_i64()
+        let speed = 120.0 + 190.0 * hash(kid, 811)
+        let trip = w.time * speed / run + hash(kid, 812)
+        let x = 70.0 + (trip - trip.floor()) * run
+        let lane_y = hash(kid, 813) * 2.0 - 1.0
+        let bend = if x > STERN { 0.00012 * (x - STERN) * (x - STERN) } else { 0.0 }
+        let y = AXIS + lane_y * throat(x) + bend
+        let back = x - 12.0
+        let was = AXIS + lane_y * throat(back) + (if back > STERN { 0.00012 * (back - STERN) * (back - STERN) } else { 0.0 })
+        let long = (144.0 + (y - was) * (y - was)).sqrt()
+        let big = hash(kid, 814)
+        let power = smooth(70.0, 260.0, x) * smooth(3700.0, 2900.0, x) * (0.45 + 0.55 * hash(kid, 815))
+        push_dash(w, at + x, y, if big > 0.84 { 3.6 } else if big > 0.5 { 2.4 } else { 1.7 }, 22.0 + speed * 0.18, 12.0 / long, (y - was) / long, if hash(kid, 816) < 0.46 { hex(RED) } else { hex(BONE) }, power, 0.70, mut out)
+    }
+}
+
+priv fn hush(w: World, id: i64, at: f32, state: u32, mut out: Vec<f32>) {
+    let end = if state == 1 { HATCH - 60.0 } else { PORT - 60.0 }
+    for n in 0..46 {
+        let kid = id * 512 + n.to_i64()
+        let x = 80.0 + hash(kid, 821) * (end - 100.0) + 22.0 * (w.time * 0.06 + hash(kid, 822) * 6.0).sin()
+        let y = AXIS + (hash(kid, 823) * 2.0 - 1.0) * (throat(x) - 8.0) + 12.0 * (w.time * 0.08 + hash(kid, 824) * 6.0).sin()
+        push_dash(w, at + x, y, 1.6, 0.0, 1.0, 0.0, if hash(kid, 825) < 0.25 { hex(RED) } else { hex(BONE) }, 0.35 + 0.4 * hash(kid, 826), 0.5, mut out)
+    }
+}
+
+@derive(Copy)
+struct Limb { ax: f32, ay: f32, bx: f32, by: f32, r: f32, dim: f32 }
+
+priv fn limb(ax: f32, ay: f32, turn: f32, long: f32, r: f32, dim: f32) -> Limb {
+    let (s, c) = turn.sin_cos()
+    Limb { ax, ay, bx: ax + s * long, by: ay + c * long, r, dim }
+}
+
+priv fn suited(w: World, at: f32, x: f32, y: f32, lean: f32, beat: f32, face: f32, wide: f32, mut out: Vec<f32>) {
+    if at + x < -230.0 || at + x > wide + 230.0 { return }
+    let kick = beat.sin()
+    let sway = (beat * 0.73 + 1.1).sin()
+    let far_leg = limb(-0.20, 1.02, -0.55 + 0.20 * sway, 0.95, 0.40, 0.72)
+    let near_leg = limb(0.26, 1.06, 0.10 + 0.22 * kick, 0.98, 0.43, 1.0)
+    let far_arm = limb(-0.46, -0.42, -1.75 + 0.24 * kick, 0.88, 0.31, 0.72)
+    let near_arm = limb(0.60, -0.30, 0.52 + 0.26 * sway, 0.86, 0.33, 1.0)
+    let far_shin = limb(far_leg.bx, far_leg.by, -0.95 + 0.26 * kick, 0.80, 0.36, 0.66)
+    let near_shin = limb(near_leg.bx, near_leg.by, -0.42 + 0.24 * sway, 0.86, 0.38, 1.0)
+    let far_hand = limb(far_arm.bx, far_arm.by, -1.15 + 0.30 * sway, 0.70, 0.26, 0.66)
+    let near_hand = limb(near_arm.bx, near_arm.by, 0.05 + 0.34 * kick, 0.74, 0.28, 1.0)
+    let parts: [Limb; 15] = [
+        far_arm,
+        far_hand,
+        limb(far_hand.bx, far_hand.by, -0.90, 0.14, 0.34, 0.72),
+        far_leg,
+        far_shin,
+        limb(far_shin.bx, far_shin.by, 0.55 + 0.26 * kick, 0.34, 0.34, 0.72),
+        Limb { ax: -0.72, ay: -0.40, bx: -0.70, by: 0.62, r: 0.50, dim: 0.60 },
+        Limb { ax: 0.02, ay: -0.22, bx: 0.0, by: 0.78, r: 0.78, dim: 1.0 },
+        near_leg,
+        near_shin,
+        limb(near_shin.bx, near_shin.by, 1.05 + 0.24 * sway, 0.38, 0.36, 1.0),
+        near_arm,
+        near_hand,
+        limb(near_hand.bx, near_hand.by, 0.30, 0.16, 0.36, 1.0),
+        Limb { ax: 0.10, ay: -1.40, bx: 0.10, by: -1.40, r: 1.06, dim: 1.0 },
+    ]
+    let (s, c) = lean.sin_cos()
+    let span = 3.15 * SUIT
+    let top = ((y - span) / LINE).floor()
+    let side = ((x - span) / DOT).floor() - 1.0
+    let tone: [f32; 2800] = [0.0; 2800]
+    for n in 0..parts.len() {
+        let p = parts[n]
+        let r = p.r * SUIT
+        let ax = x + (p.ax * face * c - p.ay * s) * SUIT
+        let ay = y + (p.ax * face * s + p.ay * c) * SUIT
+        let bx = x + (p.bx * face * c - p.by * s) * SUIT
+        let by = y + (p.bx * face * s + p.by * c) * SUIT
+        let ex = bx - ax
+        let ey = by - ay
+        let long2 = ex * ex + ey * ey
+        let long = long2.sqrt()
+        let inv = 1.0 / high(long, 0.01)
+        push_dash(w, at + ax, ay, r + 3.0, long, if long < 0.01 { 1.0 } else { -ex * inv }, -ey * inv, hex(PAPER), 1.0, 0.0, mut out)
+        let row = high(((low(ay, by) - r - 7.0) / LINE).floor(), top)
+        let last = low(((high(ay, by) + r + 7.0) / LINE).ceil(), top + 55.0)
+        while row <= last {
+            let off: f32 = if (row.to_i64() & 1) == 0 { 0.25 } else { 0.75 }
+            let gy = (row + 0.5) * LINE
+            let line = index(row - top) * 50
+            row += 1.0
+            let col = high(((low(ax, bx) - r - 7.0) / DOT - off).floor(), side)
+            let end = low(((high(ax, bx) + r + 7.0) / DOT - off).ceil(), side + 49.0)
+            while col <= end {
+                let gx = (col + off) * DOT
+                let seat = line + index(col - side)
+                col += 1.0
+                let k = if long2 < 0.01 { 0.0 } else { hold(((gx - ax) * ex + (gy - ay) * ey) / long2, 0.0, 1.0) }
+                let ox = (gx - ax - ex * k) / r
+                let oy = (gy - ay - ey * k) / r
+                let q = (ox * ox + oy * oy).sqrt()
+                let gap = (q - 1.0) * r
+                if gap > 7.0 { continue }
+                if gap > 3.0 {
+                    tone[seat] = tone[seat] * 0.30
+                    continue
+                }
+                let lit = high(0.0, ox * -0.60 + oy * -0.55 + high(0.0, 1.0 - q * q).sqrt() * 0.58)
+                let made = (0.05 + 0.95 * lit * lit) * p.dim
+                if n == 14 { made = helm(((gx - x) * c + (gy - y) * s) / SUIT * face, ((gy - y) * c - (gx - x) * s) / SUIT, made) }
+                tone[seat] = mix(tone[seat], made, smooth(3.0, -3.0, gap))
+            }
+        }
+    }
+    let lx = x + (0.30 * face * c - 0.02 * s) * SUIT
+    let ly = y + (0.30 * face * s + 0.02 * c) * SUIT
+    for j in 0..56 {
+        let row = top + j.to_f32()
+        let off: f32 = if (row.to_i64() & 1) == 0 { 0.25 } else { 0.75 }
+        let gy = (row + 0.5) * LINE
+        for i in 0..50 {
+            let t = low(tone[j * 50 + i], 0.97)
+            if t < 0.02 { continue }
+            let gx = (side + i.to_f32() + off) * DOT
+            if at + gx < -8.0 || at + gx > wide + 8.0 { continue }
+            let hue = if (gx - lx) * (gx - lx) + (gy - ly) * (gy - ly) < 40.0 { hex(RED) } else { shade_of(Tint { tone: t, red: 0.0 }) }
+            push_spot(w, at + gx, gy, low(swell_of(t), 4.4), 0.0, hue, 1.0, mut out)
+        }
+    }
+}
+
+priv fn helm(u: f32, v: f32, made: f32) -> f32 {
+    let gx = (u - 0.32) / 0.70
+    let gy = (v + 1.34) / 0.60
+    let shine = ((gx + 0.42) * (gx + 0.42) + (gy + 0.42) * (gy + 0.42) * 1.6).sqrt()
+    if shine < 0.26 { 0.95 } else if gx * gx + gy * gy < 1.0 { 0.0 } else { high(made, 0.42) }
+}

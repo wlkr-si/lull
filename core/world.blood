@@ -35,6 +35,8 @@ pub struct World {
     pub snow: f32
     pub fall: f32
     pub flakes: f32
+    pub shadow: f32
+    pub grow: f32
 }
 
 @inline(always)
@@ -826,6 +828,7 @@ pub fn World.new(scene: Scene, w: u64, h: u64, left: f32, full: f32, place: Plac
         night: smooth(3.0, -7.0, alt), lit: s.lit.to_f32(), tilt: s.tilt.to_f32(), time: unix.rem_euclid(43200.0).to_f32(),
         snow: year.snow, fall: year.fall,
         flakes: year.snow * smooth(0.44, 0.60, noise((unix / 7200.0).rem_euclid(65536.0).to_f32(), 5.0, 345)),
+        shadow: smooth(0.95, 0.45, s.off.to_f32()), grow: s.grow.to_f32(),
     }
 }
 

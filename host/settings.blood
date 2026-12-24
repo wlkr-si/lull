@@ -2,7 +2,7 @@ namespace lull.host
 
 @derive(std.Json)
 pub struct Saved {
-    pub scene: str = "valley"
+    pub scene: str = "airlock"
     pub after: u64 = 10
     pub place: str = "auto"
     pub awake: str = "computer"
@@ -21,7 +21,7 @@ priv fn drawer() -> str needs { std.sys.Env } {
     if home == "" { "" } else { "$home/.config/lull" }
 }
 
-pub fn plain() -> Saved { Saved { scene: "valley", after: 10, place: "auto", awake: "computer" } }
+pub fn plain() -> Saved { Saved { scene: "airlock", after: 10, place: "auto", awake: "computer" } }
 
 pub fn saved() -> Saved needs { std.sys.Env, std.sys.Fs } {
     let dir = drawer()

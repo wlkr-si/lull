@@ -3,8 +3,8 @@
 A Blood workspace. Run `blood guide` for syntax and `blood guide std` for the library.
 
 - `core` paints. `scenes.blood` lists the scenes. `world.blood` and `dress.blood` are the valley,
-  `dunes.blood` the desert, `palette.blood` the colours by sun height, `heavens.blood` the real sky
-  and `stage.blood` the live engine that any scene runs on.
+  `dunes.blood` the desert, `airlock.blood` the station, `palette.blood` the colours by sun height,
+  `heavens.blood` the real sky and `stage.blood` the live engine that any scene runs on.
 - `host` puts it on a screen and finds the place from the time zone. `linux.c` holds only what
   Blood can't call itself, and `gpu_linux.c` loads Wayland EGL and OpenGL ES 3.0 via `dlopen` for
   single-pass GPU compositing on Wayland desktops (falling back to the CPU SHM path automatically,
@@ -20,6 +20,11 @@ Judge it with `lull sheet`, not by reading the code.
 This repository is public. Keep names, places, machine names and addresses out of it.
 
 The look is painted indie-game parallax with special lighting. Never realism, never pixel art.
+
+`airlock.blood` is the one exception, a homage to the Blood website in its own style. Keep it to
+near-black, bone and one red, and draw everything solid with its dots: each takes its tone from its
+own centre, on a grid that moves with the layer. Only labels, streaks, tethers and stars skip the
+grid. It brings its own sky through `sky_row` and `sky_stars`, and has no light shafts.
 
 `stage.blood` paints each layer once into a strip, then slides and stacks the strips. So a layer
 function must give the same colour for the same point whenever it is asked: anything that moves

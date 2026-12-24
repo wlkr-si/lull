@@ -87,6 +87,7 @@ ends; `y` is 0 at the top.
 | `curve`, `tent`, `noise` | Smooth hills, sharp peaks, soft blotches |
 | `cut(distance, 2.0)` | A clean edge: solid inside a shape, clear outside |
 | `spot` | A glowing dot, for things that move every frame |
+| `push_dash` | A streak with a square head, or a plain line with round ends. `draw_sprites` paints the same list without a graphics chip |
 
 ## Three rules
 

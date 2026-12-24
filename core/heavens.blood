@@ -11,6 +11,8 @@ pub struct Heavens {
     pub sun: Spot
     pub moon: Spot
     pub lit: f64
+    pub off: f64
+    pub grow: f64
     pub tilt: f64
     pub sidereal: f64
     pub warmth: f64
@@ -57,7 +59,8 @@ pub fn heavens(unix: f64, place: Place) -> Heavens {
     let year = (d - 171.0) / 365.2425 * std.f64.TAU
     Heavens {
         sun, moon, tilt, sidereal,
-        lit: (1.0 - apart.cos()) * 0.5,
+        lit: (1.0 - apart.cos()) * 0.5, off: 180.0 - apart / RAD,
+        grow: if (mlon - along).sin() * place.lat >= 0.0 { 1.0 } else { -1.0 },
         warmth: year.cos() * (if place.lat < 0.0 { -1.0 } else { 1.0 }),
         hour: (unix / 3600.0 + place.lon / 15.0).rem_euclid(24.0),
     }

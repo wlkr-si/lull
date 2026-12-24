@@ -24,7 +24,7 @@ Coding agents can carry on underneath. Browser pages, clicks, typing and screens
 weren't there, and only a person clears it.
 
     lull settings                       everything you can change
-    lull settings set scene dunes
+    lull settings set scene valley
     lull settings set after 5           minutes before it appears
     lull settings set place 40.7,-74    your exact sky, instead of your time zone's
     lull settings set awake screen      keep a plugged-in screen on; it won't lock itself meanwhile
@@ -46,12 +46,25 @@ Stop it with Ctrl+C, or `./lull hide --for 60` from another terminal to get it o
 
 | | |
 | --- | --- |
+| `airlock` | Astronauts and escaping air on a station drawn in dots |
 | `valley` | Cottages, windmills and floating islands over crystal caves |
 | `dunes` | Striped tents, old ruins and sky lanterns in the desert |
 
-    ./lull play desktop --scene dunes
+Lull opens on `airlock`. To change it on a Mac, pick another in the menu bar or save it:
+
+    lull settings set scene valley
+
+On Linux, save it the same way or name it when you start:
+
+    ./lull play desktop --scene valley
 
 ![The dunes at dusk: tents lit from inside, glowing ruins, lanterns rising](docs/dunes.jpg)
+
+`airlock` is a thank-you to [Blood](https://blood-lang.org), in the style of the drawings on its
+website. Every airlock is in one of the states its model checker would find, and when both doors are
+open the air goes. The moon has tonight's real phase and turns red in a real eclipse.
+
+![An airlock with both doors open: air streams past an astronaut on a red tether](docs/airlock.jpg)
 
 ## Make your own
 

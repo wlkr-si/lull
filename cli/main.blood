@@ -1,7 +1,7 @@
 namespace lull.cli
 
 @derive(cli.Command)
-@cli.Command(name: "lull", version: "0.4.0", about: "Screensavers lit by the real sun and moon")
+@cli.Command(name: "lull", version: "0.5.0", about: "Screensavers lit by the real sun and moon")
 pub enum Command {
     @cli.Command(help: "Save a picture as a PNG; no screen needed")
     Shot {
@@ -144,7 +144,7 @@ priv fn cards() -> Vec<Card> {
 }
 
 priv fn pick(name: str) -> lull.Scene needs { std.sys.Env, std.sys.Fs } fails { Refused } {
-    if name == "" { return lull.find(lull.host.saved().scene) ?? lull.Scene.Valley }
+    if name == "" { return lull.find(lull.host.saved().scene) ?? lull.Scene.Airlock }
     if lull.find(name) is .Some(found) { return found }
     fail Refused { why: "there is no scene called '$name'; lull scenes lists them" }
 }
