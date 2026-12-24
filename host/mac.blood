@@ -17,7 +17,10 @@ pub fn watch() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, st
         if now - looked >= 1.0 || now < looked {
             looked = now
             let fresh = saved()
-            if fresh.scene != now_saved.scene || fresh.place != now_saved.place { stages.clear() }
+            if fresh.scene != now_saved.scene || fresh.place != now_saved.place {
+                stages.clear()
+                said = ""
+            }
             if fresh.scene != now_saved.scene { offer(fresh) }
             now_saved = fresh
         }
