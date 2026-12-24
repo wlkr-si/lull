@@ -5,6 +5,7 @@
 #import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
+#include <libproc.h>
 #include <string.h>
 
 enum { MOST = 8, PAGES = 3 };
@@ -21,6 +22,7 @@ static Glass glass[MOST];
 static BOOL shown;
 static int changed, picked;
 static BOOL locked, asleep, elsewhere;
+static CFTimeInterval touched;
 static NSStatusItem *item;
 static IOPMAssertionID held;
 static int holding;
@@ -50,6 +52,37 @@ static void hear(NSNotificationCenter *from, NSString *name, void (^then)(void))
     }];
 }
 
+static double unused(CGEventType kind) { return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kind); }
+
+static void back(void) { touched = CACurrentMediaTime(); }
+
+static BOOL person(int64_t pid) {
+    char path[PROC_PIDPATHINFO_MAXSIZE] = "";
+    return !pid || (proc_pidpath((int)pid, path, sizeof path) > 0 && !strncmp(path, "/System/", 8));
+}
+
+static double untyped(void) {
+    double least = -1;
+    CFMutableDictionaryRef keyboards = IOServiceMatching("IOHIDEventService");
+    CFDictionarySetValue(keyboards, CFSTR(kIOPropertyMatchKey), (__bridge CFDictionaryRef) @{@"PrimaryUsagePage" : @1, @"PrimaryUsage" : @6});
+    io_iterator_t found = IO_OBJECT_NULL;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, keyboards, &found)) found = IO_OBJECT_NULL;
+    for (io_object_t board; found && (board = IOIteratorNext(found)); IOObjectRelease(board)) {
+        io_iterator_t listeners = IO_OBJECT_NULL;
+        if (IORegistryEntryGetChildIterator(board, kIOServicePlane, &listeners)) continue;
+        for (io_object_t one; (one = IOIteratorNext(listeners)); IOObjectRelease(one)) {
+            NSDictionary *state = CFBridgingRelease(IORegistryEntryCreateCFProperty(one, CFSTR("DebugState"), NULL, 0));
+            NSNumber *since = [state isKindOfClass:NSDictionary.class] ? state[@"LastEventTime"] : nil;
+            if (![since isKindOfClass:NSNumber.class]) continue;
+            double s = since.doubleValue / NSEC_PER_SEC;
+            if (least < 0 || s < least) least = s;
+        }
+        IOObjectRelease(listeners);
+    }
+    if (found) IOObjectRelease(found);
+    return least < 0 ? fmin(unused(kCGEventKeyDown), unused(kCGEventFlagsChanged)) : least;
+}
+
 int32_t lull_mac_open(void) {
     @autoreleasepool {
         CFDictionaryRef session = CGSessionCopyCurrentDictionary();
@@ -61,13 +94,19 @@ int32_t lull_mac_open(void) {
         [NSApp finishLaunching];
         NSNotificationCenter *work = NSWorkspace.sharedWorkspace.notificationCenter;
         hear(work, NSWorkspaceScreensDidSleepNotification, ^{ asleep = YES; });
-        hear(work, NSWorkspaceScreensDidWakeNotification, ^{ asleep = NO; });
+        hear(work, NSWorkspaceScreensDidWakeNotification, ^{ asleep = NO; back(); });
         hear(work, NSWorkspaceSessionDidResignActiveNotification, ^{ elsewhere = YES; });
-        hear(work, NSWorkspaceSessionDidBecomeActiveNotification, ^{ elsewhere = NO; });
+        hear(work, NSWorkspaceSessionDidBecomeActiveNotification, ^{ elsewhere = NO; back(); });
         hear(NSNotificationCenter.defaultCenter, NSApplicationDidChangeScreenParametersNotification, ^{ changed = 1; });
         NSNotificationCenter *far = NSDistributedNotificationCenter.defaultCenter;
         hear(far, @"com.apple.screenIsLocked", ^{ locked = YES; });
-        hear(far, @"com.apple.screenIsUnlocked", ^{ locked = NO; });
+        hear(far, @"com.apple.screenIsUnlocked", ^{ locked = NO; back(); });
+        touched = CACurrentMediaTime() - unused(kCGAnyInputEventType);
+        NSEventMask hands = NSEventMaskMouseMoved | NSEventMaskScrollWheel | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged |
+                            NSEventMaskRightMouseDown | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDown | NSEventMaskOtherMouseDragged;
+        [NSEvent addGlobalMonitorForEventsMatchingMask:hands handler:^(NSEvent *e) {
+            if (person(CGEventGetIntegerValueField(e.CGEvent, kCGEventSourceUnixProcessID))) back();
+        }];
         return 0;
     }
 }
@@ -94,7 +133,11 @@ int32_t lull_mac_changed(void) {
     return was;
 }
 
-double lull_mac_idle(void) { return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType); }
+double lull_mac_idle(void) {
+    @autoreleasepool {
+        return fmin(CACurrentMediaTime() - touched, untyped());
+    }
+}
 
 int32_t lull_mac_away(void) { return locked || asleep || elsewhere; }
 
