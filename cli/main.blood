@@ -1,17 +1,17 @@
 namespace lull.cli
 
 @derive(cli.Command)
-@cli.Command(name: "lull", version: "0.2.0", about: "Screensavers lit by the real sun and moon")
+@cli.Command(name: "lull", version: "0.3.0", about: "Screensavers lit by the real sun and moon")
 pub enum Command {
     @cli.Command(help: "Save a picture as a PNG; no screen needed")
     Shot {
         @cli.Command(positional: true, help: "Where to write the PNG")
         out: str,
-        @cli.Command(help: "Which scene; see lull scenes", default: "valley")
+        @cli.Command(help: "Which scene; the saved one if left out", default: "")
         scene: str,
         @cli.Command(help: "Moment to draw, in Unix seconds; 0 is now", default: "0")
         at: str,
-        @cli.Command(help: "Latitude; worked out from the time zone if left out", default: "")
+        @cli.Command(help: "Latitude; the saved place if left out, or your time zone", default: "")
         lat: str,
         @cli.Command(help: "Longitude", default: "")
         lon: str,
@@ -28,11 +28,11 @@ pub enum Command {
     Sheet {
         @cli.Command(positional: true, help: "Where to write the PNG")
         out: str,
-        @cli.Command(help: "Which scene; see lull scenes", default: "valley")
+        @cli.Command(help: "Which scene; the saved one if left out", default: "")
         scene: str,
         @cli.Command(help: "Which day, as a moment in Unix seconds; 0 is today", default: "0")
         at: str,
-        @cli.Command(help: "Latitude; worked out from the time zone if left out", default: "")
+        @cli.Command(help: "Latitude; the saved place if left out, or your time zone", default: "")
         lat: str,
         @cli.Command(help: "Longitude", default: "")
         lon: str,
@@ -48,13 +48,13 @@ pub enum Command {
     Play {
         @cli.Command(positional: true, help: "console for a machine with no desktop, desktop for a Wayland one")
         screen: str,
-        @cli.Command(help: "Which scene; see lull scenes", default: "valley")
+        @cli.Command(help: "Which scene; the saved one if left out", default: "")
         scene: str,
         @cli.Command(help: "one, or left or right when two monitors share the picture", default: "one")
         side: str,
         @cli.Command(help: "Pixels hidden between two monitors", default: "120")
         gap: u64,
-        @cli.Command(help: "Latitude; worked out from the time zone if left out", default: "")
+        @cli.Command(help: "Latitude; the saved place if left out, or your time zone", default: "")
         lat: str,
         @cli.Command(help: "Longitude", default: "")
         lon: str,
@@ -62,6 +62,38 @@ pub enum Command {
         vt: u64,
         @cli.Command(help: "console: seconds the login prompt must be unused before the picture returns", default: "300")
         idle: u64,
+    },
+    @cli.Command(help: "Mac: wait until nobody is using it, then show the picture. Lull.app runs this")
+    Watch,
+    @cli.Command(help: "Mac: open Lull in the background")
+    Start {
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
+    @cli.Command(help: "Mac: quit Lull")
+    Stop {
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
+    @cli.Command(help: "Mac: open Lull when you sign in; on or off, or nothing to ask")
+    Login {
+        @cli.Command(positional: true, help: "on or off", default: "")
+        state: str,
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
+    @cli.Command(help: "Read or change what is saved: list, get KEY, set KEY VALUE")
+    Settings {
+        @cli.Command(positional: true, help: "list, get or set", default: "list")
+        act: str,
+        @cli.Command(positional: true, help: "Which setting", default: "")
+        key: str,
+        @cli.Command(positional: true, help: "Its new value", default: "")
+        value: str,
+        @cli.Command(help: "Say what would change without changing it")
+        dry_run: bool,
+        @cli.Command(help: "Print JSON")
+        json: bool,
     },
     @cli.Command(help: "Say what it is doing now")
     Status {
@@ -82,7 +114,7 @@ pub enum Command {
     },
     @cli.Command(help: "Measure how long frames take on this machine")
     Bench {
-        @cli.Command(help: "Which scene; see lull scenes", default: "valley")
+        @cli.Command(help: "Which scene; the saved one if left out", default: "")
         scene: str,
         @cli.Command(help: "Moment to draw, in Unix seconds; 0 is now", default: "0")
         at: str,
@@ -111,17 +143,43 @@ priv fn cards() -> Vec<Card> {
     all
 }
 
-priv fn pick(name: str) -> lull.Scene fails { Refused } {
-    for s in lull.SCENES { if lull.about(s).name == name { return s } }
+priv fn pick(name: str) -> lull.Scene needs { std.sys.Env, std.sys.Fs } fails { Refused } {
+    if name == "" { return lull.find(lull.host.saved().scene) ?? lull.Scene.Valley }
+    if lull.find(name) is .Some(found) { return found }
     fail Refused { why: "there is no scene called '$name'; lull scenes lists them" }
 }
 
 priv fn place(lat: str, lon: str) -> lull.Place needs { std.sys.Env, std.sys.Fs } fails { Refused } {
-    if lat == "" && lon == "" { return lull.host.here() }
+    if lat == "" && lon == "" { return lull.host.saved_place(lull.host.saved()) }
     if lat == "" || lon == "" { fail Refused { why: "give both --lat and --lon, or neither" } }
     let found = lull.Place { lat: number(lat, "lat")?, lon: number(lon, "lon")? }
     if found.lat.abs() > 90.0 || found.lon.abs() > 180.0 { fail Refused { why: "lat goes from -90 to 90 and lon from -180 to 180" } }
     found
+}
+
+@derive(std.Json)
+pub struct Changed { pub changed: bool, pub key: str, pub value: str }
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$text\n")? }
+
+priv fn done(what: Done, json: bool) needs { std.sys.Stdio } fails { std.sys.IoError } { say(if json { std.json.encode(what) } else { what.state.clone() })? }
+
+priv fn tune(act: str, key: str, value: str, dry: bool, json: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Refused, lull.host.Refused, std.sys.IoError } {
+    let now = lull.host.saved()
+    if act == "list" {
+        let all: Vec<lull.host.Setting> = []
+        for k in lull.host.KEYS { all.push(lull.host.setting(now, k)?) }
+        if json { return say(std.json.encode(all))? }
+        for s in all { say("${s.key}  ${s.value}  (${s.kind})  ${s.what}")? }
+    } else if act == "get" {
+        let s = lull.host.setting(now, key)?
+        say(if json { std.json.encode(s) } else { s.value })?
+    } else if act == "set" {
+        let next = lull.host.change(now, key, value)?
+        let changed = lull.host.setting(next, key)?.value != lull.host.setting(now, key)?.value
+        if changed && !dry { lull.host.keep(next)? }
+        say(if json { std.json.encode(Changed { changed, key: key.clone(), value: value.clone() }) } else { "$key ${lull.host.setting(next, key)?.value}" })?
+    } else { fail Refused { why: "settings takes list, get or set, not '$act'" } }
 }
 
 priv fn moments(now: f64, at: lull.Place) -> [f64; 4] {
@@ -171,7 +229,7 @@ priv fn tell(now: lull.host.Status, json: bool) needs { std.sys.Stdio } fails { 
     std.sys.Stdio.write_out("${now.scene}, ${now.stage} on the ${now.screen} (${now.side}), ${now.width} by ${now.height}\nsun ${now.sun_height} degrees up, moon ${now.moon_height}, ${now.moon_lit} lit\nlull ${now.version}, process ${now.pid}\n")?
 }
 
-pub fn run(command: Command) -> () needs { std.sys.Host, std.tasks.Tasks, lull.host.Glue } fails { Refused, lull.host.Refused, std.os.Errno, std.Malformed, std.sys.IoError, image.Error } {
+pub fn run(command: Command) -> () needs { std.sys.Host, std.tasks.Tasks, lull.host.Glue, lull.host.Base, lull.host.Mac } fails { Refused, lull.host.Refused, std.os.Errno, std.Malformed, std.sys.IoError, image.Error } {
     match command {
         Command.Shot { out, scene, at, lat, lon, width, height, left, full } => {
             let now = moment(at)?
@@ -199,9 +257,10 @@ pub fn run(command: Command) -> () needs { std.sys.Host, std.tasks.Tasks, lull.h
             if json { std.sys.Stdio.write_out("${std.json.encode(cards())}\n")? } else { for c in cards() { std.sys.Stdio.write_out("${c.name}  ${c.what}\n")? } }
         },
         Command.Play { screen, scene, side, gap, lat, lon, vt, idle } => {
+            if std.os.target() is .MacOs { fail Refused { why: "play is for Linux; on a Mac use lull start, then lull show" } }
             if side != "one" && side != "left" && side != "right" { fail Refused { why: "side must be one, left or right, not '$side'" } }
             let settings = lull.host.Settings { scene: pick(scene)?, side: side.clone(), gap, place: place(lat, lon)? }
-            lull.host.Glue.catch_signals()?
+            lull.host.Base.catch_signals()?
             if screen == "desktop" {
                 lull.host.desktop(settings)?
             } else if screen == "console" {
@@ -210,6 +269,15 @@ pub fn run(command: Command) -> () needs { std.sys.Host, std.tasks.Tasks, lull.h
                 lull.host.console(mut show, w, h, stride, vt.to_i32(), idle.to_i64())?
             } else { fail Refused { why: "play needs console or desktop, not '$screen'" } }
         },
+        Command.Watch => {
+            if up() { return std.sys.Stdio.eprintln("lull is already running") }
+            lull.host.Base.catch_signals()?
+            lull.host.watch()?
+        },
+        Command.Start { json } => done(start()?, json)?,
+        Command.Stop { json } => done(stop()?, json)?,
+        Command.Login { state, json } => done(login(state)?, json)?,
+        Command.Settings { act, key, value, dry_run, json } => tune(act, key, value, dry_run, json)?,
         Command.Status { json } => tell(lull.host.status()?, json)?,
         Command.Hide { r#for, json } => tell(lull.host.ask("${lull.host.unix() + r#for.to_f64()}", ["hidden", "away"])?, json)?,
         Command.Show { json } => tell(lull.host.ask("0", ["playing"])?, json)?,
@@ -237,10 +305,12 @@ pub fn run(command: Command) -> () needs { std.sys.Host, std.tasks.Tasks, lull.h
     }
 }
 
+priv fn opened() -> bool needs { std.sys.Env } { std.os.args().len() == 0 && (std.os.env("__CFBundleIdentifier") ?? "") == LABEL }
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, lull.host.Glue } {
+    provide { std.sys.Host, std.tasks.PoolTasks, lull.host.Glue, lull.host.Base, lull.host.Mac } {
         try {
-            run(cli.parse<Command>(std.os.args())?)?
+            run(if opened() { Command.Watch } else { cli.parse<Command>(std.os.args())? })?
             0
         } catch {
             Refused { why } => complain(why, 2),

@@ -17,6 +17,11 @@ pub fn about(scene: Scene) -> About {
     }
 }
 
+pub fn find(name: str) -> Option<Scene> {
+    for s in SCENES { if about(s).name == name { return .Some(s) } }
+    .None
+}
+
 pub fn layers(scene: Scene) -> u64 {
     match scene {
         Scene.Valley => 9,

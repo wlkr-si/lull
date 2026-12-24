@@ -1,10 +1,15 @@
 namespace lull.host
 
-@target(os: "linux")
-pub shareable extern service Glue {
+pub shareable extern service Base {
     fn catch_signals() -> i32 fails { std.os.Errno } = "lull_catch";
     fn stopping() -> i32 = "lull_stopping";
     fn pid() -> i32 = "lull_pid";
+    fn alive(pid: i32) -> i32 = "lull_alive";
+    fn end(pid: i32) -> i32 fails { std.os.Errno } = "lull_end";
+}
+
+@target(os: "linux")
+pub shareable extern service Glue {
     fn put(fd: i32, rows: [u32], at: u64) -> i32 fails { std.os.Errno } = "lull_put";
     fn wait(fd: i32, ms: i32) -> i32 = "lull_wait";
     fn glass() -> i32 fails { std.os.Errno } = "lull_glass";
@@ -19,4 +24,20 @@ pub shareable extern service Glue {
     fn connect(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "lull_connect";
     fn send(sock: i32, words: [u32], gift: i32) -> i32 fails { std.os.Errno } = "lull_send";
     fn receive(sock: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "lull_receive";
+}
+
+@target(os: "macos")
+pub shareable extern service Mac {
+    fn open() -> i32 = "lull_mac_open";
+    fn screens(mut out: [u64]) -> i32 = "lull_mac_screens";
+    fn changed() -> i32 = "lull_mac_changed";
+    fn idle() -> f64 = "lull_mac_idle";
+    fn away() -> i32 = "lull_mac_away";
+    fn cover(screen: i32, w: u64, h: u64) -> i32 = "lull_mac_cover";
+    fn put(screen: i32, px: [u32], stride: u64, from: u64) -> i32 = "lull_mac_put";
+    fn clear() -> () = "lull_mac_clear";
+    fn pump(ms: i32) -> () = "lull_mac_pump";
+    fn awake(what: i32) -> () = "lull_mac_awake";
+    fn menu(names: [u8], chosen: i32) -> () = "lull_mac_menu";
+    fn picked() -> i32 = "lull_mac_picked";
 }

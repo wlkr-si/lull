@@ -9,6 +9,7 @@ priv fn active() -> i32 needs { std.sys.Fs } {
 }
 
 priv fn activate(vt: i32) needs { std.sys.Fs, std.sys.Clock, Glue } {
+    if !(std.os.target() is .Linux) { return }
     Glue.activate(vt)
     for _ in 0..250 {
         Glue.courtesy()
@@ -29,14 +30,15 @@ pub fn screen() -> (u64, u64, u64) needs { std.sys.Fs } fails { Refused } {
     (w, h, stride / 4)
 }
 
-pub fn console(mut show: Show, w: u64, h: u64, stride: u64, home: i32, idle: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Glue } fails { std.sys.IoError, std.os.Errno } {
+pub fn console(mut show: Show, w: u64, h: u64, stride: u64, home: i32, idle: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Glue, Base } fails { std.sys.IoError, std.os.Errno } {
+    if !(std.os.target() is .Linux) { return }
     let glass = Glue.glass()?
     Glue.console()?
     Glue.picture(1)
     let here = false
     let left: i64 = -1
     let beat: i64 = 0
-    while Glue.stopping() == 0 {
+    while Base.stopping() == 0 {
         Glue.courtesy()
         let summoned = called()
         let vt = active()

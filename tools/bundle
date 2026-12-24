@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' host/show.blood)
+app=build/Lull.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+blood build lull.cli.main --opt 3 -o "$app/Contents/MacOS/Lull"
+cp LICENSE mac/Lull.icns mac/Assets.car "$app/Contents/Resources/"
+sed "s/@VERSION@/$version/g" mac/Info.plist > "$app/Contents/Info.plist"
+plutil -lint -s "$app/Contents/Info.plist"
+identity=${LULL_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*) \([0-9A-F]\{40\}\) "Apple Development: .*/\1/p' | head -1)}
+identity=${identity:--}
+sign() { codesign --force --options runtime --timestamp=none --sign "$identity" --identifier si.wlkr.lull "$@" "$app"; }
+sign
+team=$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=\([A-Z0-9]\{10\}\)$/\1/p')
+if [ -n "$team" ]; then
+  sign --requirements "=designated => identifier \"si.wlkr.lull\" and anchor apple generic and certificate leaf[subject.OU] = \"$team\""
+fi
+codesign --verify --strict --deep "$app"
+echo "$app $version"

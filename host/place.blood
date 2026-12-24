@@ -14,6 +14,15 @@ pub fn here() -> lull.Place needs { std.sys.Env, std.sys.Fs } {
     lull.Place { lat: 51.48, lon: 0.0 }
 }
 
+pub fn read_place(text: str) -> Option<lull.Place> {
+    let parts = text.split(",")
+    if parts.len() != 2 { return .None }
+    let lat = std.num.parse_f64(parts[0].trim()) ?? 999.0
+    let lon = std.num.parse_f64(parts[1].trim()) ?? 999.0
+    if lat.abs() > 90.0 || lon.abs() > 180.0 { return .None }
+    .Some(lull.Place { lat, lon })
+}
+
 priv fn zone_name() -> str needs { std.sys.Env, std.sys.Fs } {
     let set = (std.os.env("TZ") ?? "").replace(":", "")
     if set.contains("/") && !set.starts_with("/") { return set }

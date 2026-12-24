@@ -1,0 +1,13 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tools/bundle
+target=${LULL_APPLICATIONS:-$HOME/Applications}
+lull=$target/Lull.app/Contents/MacOS/Lull
+mkdir -p "$target" "$HOME/.local/bin"
+if [ -x "$lull" ]; then "$lull" stop >/dev/null || true; fi
+rm -rf "$target/Lull.app"
+cp -R build/Lull.app "$target/Lull.app"
+ln -sfn "$lull" "$HOME/.local/bin/lull"
+"$lull" start
+echo "Lull is in $target. Try: lull show"

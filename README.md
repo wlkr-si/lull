@@ -8,9 +8,26 @@ all follow your clock and where you are.
 
 Written in [Blood](https://blood-lang.org). No network, no feeds, no accounts.
 
-## Try it
+## On a Mac
 
-On Linux:
+    brew install wlkr-si/tap/lull
+    lull start
+    lull login on
+
+Lull waits in the menu bar. After 10 minutes without anyone at the Mac it covers every screen, and
+the first touch of the mouse or keyboard clears it. `lull show` brings it up now, and `login on`
+opens it whenever you sign in. It asks for no permissions.
+
+Coding agents can carry on underneath. Browser pages, clicks, typing and screenshots work as if it
+weren't there, and only a person clears it.
+
+    lull settings                       everything you can change
+    lull settings set scene dunes
+    lull settings set after 5           minutes before it appears
+    lull settings set place 40.7,-74    your exact sky, instead of your time zone's
+    lull settings set awake screen      keep a plugged-in screen on; it won't lock itself meanwhile
+
+## On Linux
 
     curl -fLo lull https://github.com/wlkr-si/lull/releases/latest/download/lull-x86-64-v2
     chmod +x lull
@@ -53,13 +70,16 @@ request and it can ship with Lull.
     lull status            what it is doing now
     lull hide --for 60     get out of the way, then come back by itself
     lull show              come back now
+    lull settings          list, get or set what is saved; --dry-run only says what would change
+    lull start, lull stop  open or quit Lull on a Mac
+    lull login on          open it when you sign in to a Mac; off undoes it
     lull bench             how long frames take on this machine
 
-`scenes`, `status`, `hide` and `show` take `--json`. Exit codes: 0 done, 1 failed, 2 mistyped,
+All of these take `--json` except `shot`, `sheet` and `bench`. Exit codes: 0 done, 1 failed, 2 mistyped,
 3 not running, 4 couldn't write the file, 5 couldn't make the PNG.
 
 **Place.** Lull takes it from your time zone, which is close enough for the light. For your exact
-sky add `--lat` and `--lon`.
+sky, save it with `lull settings set place`, or add `--lat` and `--lon`.
 
 **Two monitors.** Two machines side by side can share one picture. Run `--side left` on one and
 `--side right` on the other. They never talk to each other: both work it out from the clock.
@@ -70,13 +90,18 @@ prompt has been unused for five minutes.
 
 ## What it needs
 
-- Linux on x86-64 with glibc 2.38 or newer. `lull-x86-64-v3` is faster on processors from about
+On a Mac: Apple silicon and macOS 15 or newer. It uses about a third of one processor core while
+the picture is up and almost nothing while it waits.
+
+On Linux:
+
+- x86-64 with glibc 2.38 or newer. `lull-x86-64-v3` is faster on processors from about
   2013 on; `v2` runs on older ones too.
 - For the desktop, the layer shell protocol, which GNOME doesn't have. It is tested on Hyprland.
 - For the console, `/dev/fb0` with 32-bit colour.
 - Part of one processor core: about 20% on a 2019 desktop, 45% on a 2009 server, at 2560x1440.
 
-There is no Mac or Windows version yet. [Issues](https://github.com/wlkr-si/lull/issues) has what
+There is no Windows version yet. [Issues](https://github.com/wlkr-si/lull/issues) has what
 is being worked on.
 
 ## Build it
@@ -84,6 +109,8 @@ is being worked on.
 With [Blood](https://blood-lang.org) and Clang installed:
 
     blood build lull.cli.main --opt 3 -o lull
+
+On a Mac, `tools/install` builds the app, puts it in your Applications folder and starts it.
 
 ## Licence
 

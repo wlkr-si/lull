@@ -3,6 +3,8 @@ Package {
     deps: [Dep { name: "lull", caps: [.Scheduler] }]
     ffi: Ffi {
         symbols: ["lull_*"]
+        common: Link { c_sources: ["common.c"] }
         linux: Link { c_sources: ["linux.c"] }
+        macos: Link { c_sources: ["mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["Cocoa", "QuartzCore", "IOSurface", "IOKit", "CoreGraphics"] }
     }
 }

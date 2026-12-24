@@ -18,9 +18,8 @@
 #include <time.h>
 #include <unistd.h>
 
-static volatile sig_atomic_t stopping, leaving, entering;
+static volatile sig_atomic_t leaving, entering;
 
-static void on_stop(int n) { (void)n; stopping = 1; }
 static void on_leave(int n) { (void)n; leaving = 1; }
 static void on_enter(int n) { (void)n; entering = 1; }
 
@@ -30,16 +29,6 @@ static int catch(int n, void (*f)(int)) {
     a.sa_handler = f;
     return sigaction(n, &a, NULL);
 }
-
-int32_t lull_catch(void) {
-    if (catch(SIGTERM, on_stop) || catch(SIGINT, on_stop) || catch(SIGHUP, on_stop)) return -1;
-    signal(SIGPIPE, SIG_IGN);
-    return 0;
-}
-
-int32_t lull_stopping(void) { return stopping; }
-
-int32_t lull_pid(void) { return getpid(); }
 
 int32_t lull_put(int32_t fd, const uint32_t *p, size_t n, uint64_t at) {
     const char *from = (const char *)p;

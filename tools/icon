@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+xcrun actool "$PWD/mac/Lull.icon" --compile "$out" --app-icon Lull --platform macosx --target-device mac \
+  --minimum-deployment-target 15.0 --output-partial-info-plist "$out/partial.plist" --errors --warnings
+cp "$out/Assets.car" "$out/Lull.icns" mac/
