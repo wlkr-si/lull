@@ -196,6 +196,7 @@ int32_t lull_mac_cover(int32_t i, uint64_t w, uint64_t h) {
             win.backgroundColor = NSColor.clearColor;
             win.hasShadow = NO;
             win.ignoresMouseEvents = YES;
+            win.sharingType = NSWindowSharingNone;
             win.animationBehavior = NSWindowAnimationBehaviorNone;
             win.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary |
                                      NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
