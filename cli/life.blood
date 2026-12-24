@@ -46,7 +46,7 @@ pub fn start() -> Done needs { std.sys.Host, lull.host.Base } fails { Refused, s
     Done { changed: true, state: "running" }
 }
 
-pub fn stop() -> Done needs { std.sys.Host, lull.host.Base } fails { Refused, std.sys.IoError } {
+pub fn stop() -> Done needs { std.sys.Host, lull.host.Base } fails { Refused } {
     mac_only("stop")?
     let pid = if (try lull.host.status()) is .Ok(now) { now.pid } else { 0 }
     if pid == 0 { return Done { changed: false, state: "stopped" } }
@@ -84,8 +84,10 @@ pub fn login(state: str) -> Done needs { std.sys.Host, lull.host.Base } fails { 
     if state != "on" && state != "off" { fail Refused { why: "login is on or off, not '$state'" } }
     if state == "off" {
         if !on { return Done { changed: false, state: "off" } }
+        let running = up()
         launch("/bin/launchctl", ["bootout", "${domain()?}/$LABEL"])?
         std.sys.Fs.remove(agent())?
+        if running && settled(false) { start()? }
         return Done { changed: true, state: "off" }
     }
     let text = plist("${bundle()?}/Contents/MacOS/Lull")
