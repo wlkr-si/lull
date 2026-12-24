@@ -18,6 +18,8 @@ Lull waits in the menu bar. After 10 minutes without anyone at the Mac it covers
 the first touch of the mouse or keyboard clears it. `lull show` brings it up now, and `login on`
 opens it whenever you sign in. It asks for no permissions.
 
+To remove it, run `lull login off` and `lull stop`, then `brew uninstall lull`.
+
 Coding agents can carry on underneath. Browser pages, clicks, typing and screenshots work as if it
 weren't there, and only a person clears it.
 
