@@ -4,7 +4,7 @@ Package {
     ffi: Ffi {
         symbols: ["lull_*"]
         common: Link { c_sources: ["common.c"] }
-        linux: Link { c_sources: ["linux.c"] }
-        macos: Link { c_sources: ["mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["Cocoa", "QuartzCore", "IOSurface", "IOKit", "CoreGraphics"] }
+        linux: Link { c_sources: ["linux.c", "gpu_linux.c"], libs: ["dl"] }
+        macos: Link { c_sources: ["mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["Cocoa", "QuartzCore", "IOSurface", "IOKit", "CoreGraphics", "Metal"] }
     }
 }

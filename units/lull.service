@@ -13,8 +13,11 @@ TTYPath=/dev/tty8
 TTYReset=yes
 RuntimeDirectory=lull
 Environment=LULL_RUN=/run/lull
-Nice=10
-MemoryMax=400M
+Environment=BLOOD_THREADS=6
+CPUSchedulingPolicy=rr
+CPUSchedulingPriority=1
+LimitRTTIME=10s
+MemoryMax=600M
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

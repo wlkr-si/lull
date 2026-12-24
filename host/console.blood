@@ -37,10 +37,17 @@ pub fn console(mut show: Show, w: u64, h: u64, stride: u64, home: i32, idle: i64
     Glue.picture(1)
     let here = false
     let left: i64 = -1
-    let beat: i64 = 0
+    let looked: f64 = 0.0
+    let hidden = false
+    let summoned = false
     while Base.stopping() == 0 {
         Glue.courtesy()
-        let summoned = called()
+        let now = unix()
+        if now - looked >= LOOK || now < looked {
+            looked = now
+            summoned = called()
+            hidden = !wanted()
+        }
         let vt = active()
         if vt != home {
             if here {
@@ -49,31 +56,45 @@ pub fn console(mut show: Show, w: u64, h: u64, stride: u64, home: i32, idle: i64
             }
             report(mut show, "away")?
             let settled = Glue.quiet(vt) >= idle && (left < 0 || unix().to_i64() - left >= idle)
-            if wanted() && (summoned || settled) { activate(home) } else { std.sys.Clock.sleep(std.time.millis(250)) }
+            if !hidden && (summoned || settled) { activate(home) } else { std.sys.Clock.sleep(std.time.millis(250)) }
             continue
         }
-        if !wanted() {
+        if hidden {
             here = false
             left = -1
             report(mut show, "hidden")?
             activate(LOGIN)
+            std.sys.Clock.sleep(std.time.millis(100))
             continue
         }
-        let now = unix()
         if !here {
             here = true
             Glue.wake(glass)
             lull.settle(mut show.stage, now)
         }
-        beat = (unix() * lull.RATE).floor().to_i64()
-        let from = lull.tick(mut show.stage, beat.to_f64() / lull.RATE)
-        blit(glass, show.stage, w, h, stride, from, 0)?
-        report(mut show, "playing")?
-        if Glue.key(until(beat + 1)) == 1 {
+        let beat = (unix() * lull.RATE).floor().to_i64() + 1
+        lull.tick(mut show.stage, beat.to_f64() / lull.RATE)
+        if Glue.key(until(beat)) == 1 {
             here = false
             left = unix().to_i64()
             activate(LOGIN)
+            continue
         }
+        Glue.courtesy()
+        if active() != home { continue }
+        let bands = show.stage.dirty_band.len()
+        let b: u64 = 0
+        while b < bands {
+            if show.stage.dirty_band[b] == 0 {
+                b += 1
+                continue
+            }
+            let end = b + 1
+            while end < bands && show.stage.dirty_band[end] != 0 { end += 1 }
+            blit(glass, show.stage, w, h, stride, b * 8, end * 8, 0)?
+            b = end
+        }
+        report(mut show, "playing")?
     }
     if active() == home { activate(LOGIN) }
     Glue.picture(0)

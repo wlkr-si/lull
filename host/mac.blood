@@ -61,17 +61,30 @@ pub fn watch() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, st
             if stages.len() == 0 { fail Refused { code: "failed", why: "this Mac reports no screens" } }
             said = ""
         }
-        let beat = (unix() * lull.RATE).floor().to_i64()
+        let beat = (unix() * lull.RATE).floor().to_i64() + 1
+        let gpu = Mac.gpu_ready() != 0
+        let from: Vec<u64> = []
         for i in 0..stages.len() {
-            let from = lull.tick(mut stages[i], beat.to_f64() / lull.RATE)
-            if said != "playing" { from = 0 }
-            Mac.put(i.to_i32(), stages[i].frame.view_of(), stages[i].w, from)
+            if gpu {
+                lull.tick_gpu(mut stages[i], beat.to_f64() / lull.RATE)
+                mac_gpu_sync(i.to_i32(), mut stages[i])
+            } else {
+                let fresh = lull.tick(mut stages[i], beat.to_f64() / lull.RATE)
+                from.push(if said != "playing" { 0 } else if fresh.from < fresh.to { fresh.from } else { fresh.low })
+            }
+        }
+        Mac.pump(until(beat))
+        for i in 0..stages.len() {
+            if gpu {
+                let _ = mac_gpu_present(i.to_i32(), stages[i])
+            } else {
+                let _ = Mac.put(i.to_i32(), stages[i].frame.view_of(), stages[i].w, from[i])
+            }
         }
         if said != "playing" {
             tell(now_saved, "playing", stages.view_of(), idle)?
             said = "playing"
         }
-        Mac.pump(until(beat + 1))
     }
     Mac.clear()
     Mac.awake(0)
@@ -103,11 +116,66 @@ priv fn raise(s: Saved) -> Vec<lull.Stage> needs { std.sys.Env, std.sys.Fs, std.
         let now = unix()
         let stage = lull.Stage.new(scene, w, h, (left * unit).to_f32(), (full * unit).to_f32(), place, now)
         lull.settle(mut stage, now)
-        Mac.cover(i.to_i32(), w, h)
+        let _ = Mac.cover(i.to_i32(), w, h)
+        if Mac.gpu_ready() != 0 {
+            let meta: Vec<u64> = Vec.with_capacity(stage.strips.len() * 3)
+            for st in stage.strips {
+                meta.push(st.top)
+                meta.push(st.rows)
+                meta.push(st.ring)
+            }
+            if Mac.gpu_scene(i.to_i32(), stage.strips.len(), stage.sky_rows, stage.w / 8 + 2, stage.h / 8, meta.view_of()) == 0 {
+                mac_gpu_sync(i.to_i32(), mut stage)
+            }
+        }
         made.push(move stage)
         left += w.to_f64() / unit + JOIN
     }
     made
+}
+
+priv fn mac_gpu_sync(screen: i32, mut stage: lull.Stage) needs { Mac } {
+    if stage.sky_dirty { Mac.gpu_sky(screen, stage.sky.view_of(), stage.w, stage.sky_rows) }
+    if stage.rays_dirty { Mac.gpu_rays(screen, stage.rays_u8.view_of(), stage.w / 8 + 2, stage.h / 8) }
+    for n in 0..stage.strips.len() {
+        if !stage.strips[n].dirty_any { continue }
+        let ring = stage.strips[n].ring
+        let stride = ring * 16 + 16
+        let rows = stage.strips[n].rows
+        let k: u64 = 0
+        while k < ring {
+            if stage.strips[n].dirty_col[k] == 0 {
+                k += 1
+                continue
+            }
+            let end = k + 1
+            while end < ring && stage.strips[n].dirty_col[end] != 0 { end += 1 }
+            Mac.gpu_col(screen, n, stage.strips[n].px.view_of(), stride, rows, k, end - k)
+            k = end
+        }
+    }
+    lull.clear_gpu_dirty(mut stage)
+}
+
+priv fn mac_gpu_present(screen: i32, stage: lull.Stage) -> i32 needs { Mac } {
+    let any_rays = false
+    for b in stage.rays_band { if b != 0 { any_rays = true } }
+    let is_valley: f32 = match stage.world.scene {
+        lull.Scene.Valley => 1.0,
+        _ => 0.0,
+    }
+    let key = stage.world.tone.key
+    let wash = stage.world.tone.wash
+    let params: [f32; 16] = [
+        stage.unit,
+        lull.lane(key, 0), lull.lane(key, 1), lull.lane(key, 2), if any_rays { 1.0 } else { 0.0 },
+        (stage.h / 8 * 7).to_f32(),
+        is_valley, (lull.POOL - 3.0) * stage.unit, stage.roll.to_f32() + stage.world.left, (stage.world.time * 0.16).rem_euclid(4096.0),
+        lull.lane(wash, 0), lull.lane(wash, 1), lull.lane(wash, 2), 0.0, 0.0, 0.0,
+    ]
+    let scrolls: [f32; 12] = [0.0; 12]
+    for n in 0..stage.strips.len() { scrolls[n] = stage.strips[n].scroll_px }
+    Mac.gpu_draw(screen, params[0..16], scrolls[0..stage.strips.len()], stage.sprites.view_of())
 }
 
 priv fn tell(s: Saved, stage: str, stages: [lull.Stage], idle: f64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Base } fails { std.sys.IoError } {

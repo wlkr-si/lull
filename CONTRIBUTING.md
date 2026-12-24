@@ -27,13 +27,24 @@ pub fn hills_ink(w: World, layer: u64, x: f32, y: f32) -> Ink {
     Ink { c: blend(grass, w.tone.haze, if far { 0.5 } else { 0.05 }), a: cut(top - y, 2.0) }
 }
 
-pub fn hills_dress(w: World, roll: f32, from: u64, mut frame: [u32]) {
+pub fn hills_dress(w: World, roll: f32, mut frame: [u32], mut undo: Undo) {
     let i = (roll / 120.0).floor()
     while i * 120.0 < roll + w.w.to_f32() / w.unit {
         let id = i.to_i64()
         let x = (i + hash(id, 603)) * 120.0 + 30.0 * (w.time * 0.4 + hash(id, 604) * 6.0).sin()
         let y = 860.0 + 160.0 * hash(id, 605) + 18.0 * (w.time * 0.7 + hash(id, 606) * 6.0).cos()
-        spot(w, from, x - roll, y, 2.4, 24.0, hex(0xE6FF7A), w.night, mut frame)
+        spot(w, x - roll, y, 2.4, 24.0, hex(0xE6FF7A), w.night, mut frame, mut undo)
+        i += 1.0
+    }
+}
+
+pub fn hills_collect(w: World, roll: f32, mut out: Vec<f32>) {
+    let i = (roll / 120.0).floor()
+    while i * 120.0 < roll + w.w.to_f32() / w.unit {
+        let id = i.to_i64()
+        let x = (i + hash(id, 603)) * 120.0 + 30.0 * (w.time * 0.4 + hash(id, 604) * 6.0).sin()
+        let y = 860.0 + 160.0 * hash(id, 605) + 18.0 * (w.time * 0.7 + hash(id, 606) * 6.0).cos()
+        push_spot(w, x - roll, y, 2.4, 24.0, hex(0xE6FF7A), w.night, mut out)
         i += 1.0
     }
 }
@@ -46,7 +57,8 @@ Then open `core/scenes.blood`. Add `Hills` to `Scene` and to `SCENES`, and give 
     Scene.Hills => 2,
     Scene.Hills => hills_span(layer),
     Scene.Hills => hills_ink(w, layer, x, y),
-    Scene.Hills => hills_dress(w, roll, from, mut frame),
+    Scene.Hills => hills_dress(w, roll, mut frame, mut undo),
+    Scene.Hills => hills_collect(w, roll, mut out),
 
 Look at it:
 

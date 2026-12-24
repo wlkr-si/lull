@@ -48,7 +48,10 @@ priv fn crest(x: f32, r: Ridge) -> f32 {
     for n in 0..7 {
         let h = heap(i0 + n.to_f32() - 3.0, r)
         let u = ((x - h.x) / h.wide).abs()
-        if u < 1.0 { best = low(best, h.foot - h.tall * (1.0 - u).pow(1.5)) }
+        if u < 1.0 {
+            let q = 1.0 - u
+            best = low(best, h.foot - h.tall * q * q.sqrt())
+        }
     }
     best
 }
@@ -62,7 +65,10 @@ priv fn sand(w: World, x: f32, y: f32, r: Ridge) -> Ink {
         let h = heap(i0 + n.to_f32() - 4.0, r)
         let u = ((x - h.x) / h.wide).abs()
         if u >= 1.5 { continue }
-        let d = y - h.foot + (if u < 1.0 { h.tall * (1.0 - u).pow(1.5) } else { -900.0 * (u - 1.0) * (u - 1.0) })
+        let d = y - h.foot + (if u < 1.0 {
+            let q = 1.0 - u
+            h.tall * q * q.sqrt()
+        } else { -900.0 * (u - 1.0) * (u - 1.0) })
         if d < -1.5 { continue }
         let down = (y - h.foot + h.tall) / h.tall
         let edge = h.x + h.turn * h.wide * (0.20 * down + 0.10 * (down * 4.6).sin() * smooth(0.0, 0.5, down))
@@ -246,7 +252,7 @@ priv fn tree(w: World, dx: f32, up: f32, id: i64, side: f32) -> Ink {
     found
 }
 
-pub fn dunes_dress(w: World, roll: f32, from: u64, mut frame: [u32]) {
+pub fn dunes_dress(w: World, roll: f32, mut frame: [u32], mut undo: Undo) {
     let wide = w.w.to_f32() / w.unit
     let start = (roll - w.left) * 0.5 + w.left
     let i = (start / 230.0).floor() - 1.0
@@ -258,7 +264,24 @@ pub fn dunes_dress(w: World, roll: f32, from: u64, mut frame: [u32]) {
         let size = 5.0 + 6.0 * hash(id, 494)
         let flicker = 0.88 + 0.12 * (w.time * 3.0 + hash(id, 495) * 9.0).sin()
         let power = smooth(0.35, 0.95, w.night) * smooth(0.0, 0.10, t) * smooth(1.0, 0.72, t) * flicker
-        if power > 0.02 && hash(id, 496) < 0.72 { spot(w, from, x - start, 940.0 - 860.0 * t, size, size * 7.0, hex(0xFFB75C), power, mut frame) }
+        if power > 0.02 && hash(id, 496) < 0.72 { spot(w, x - start, 940.0 - 860.0 * t, size, size * 7.0, hex(0xFFB75C), power, mut frame, mut undo) }
+        i += 1.0
+    }
+}
+
+pub fn dunes_collect(w: World, roll: f32, mut out: Vec<f32>) {
+    let wide = w.w.to_f32() / w.unit
+    let start = (roll - w.left) * 0.5 + w.left
+    let i = (start / 230.0).floor() - 1.0
+    while i * 230.0 < start + wide + 230.0 {
+        let id = i.to_i64()
+        let ahead = w.time * 0.00625 + hash(id, 491)
+        let t = ahead - ahead.floor()
+        let x = (i + hash(id, 492)) * 230.0 + 40.0 * (w.time * 0.09 + hash(id, 493) * 6.0).sin()
+        let size = 5.0 + 6.0 * hash(id, 494)
+        let flicker = 0.88 + 0.12 * (w.time * 3.0 + hash(id, 495) * 9.0).sin()
+        let power = smooth(0.35, 0.95, w.night) * smooth(0.0, 0.10, t) * smooth(1.0, 0.72, t) * flicker
+        if power > 0.02 && hash(id, 496) < 0.72 { push_spot(w, x - start, 940.0 - 860.0 * t, size, size * 7.0, hex(0xFFB75C), power, mut out) }
         i += 1.0
     }
 }

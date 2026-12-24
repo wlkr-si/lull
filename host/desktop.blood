@@ -10,14 +10,17 @@ const NOTHING: u32 = 8
 const LAYER: u32 = 9
 const POOL: u32 = 10
 const SOLID: u32 = 14
-const DONE: u32 = 15
+const CLOCKS: u32 = 15
+const DONE: u32 = 16
+const FLIP: u32 = 17
 const PAGES: u64 = 3
+const BAND: u64 = 8
 
 struct Desk {
     sock: i32
     out: Vec<u32>
     held: Vec<u8>
-    names: [u32; 3]
+    names: [u32; 4]
     greeted: bool
     w: u64
     h: u64
@@ -25,6 +28,9 @@ struct Desk {
     closed: bool
     free: [bool; 3]
     ready: bool
+    asked: bool
+    flip: u64
+    refresh: u64
     trouble: str
 }
 
@@ -91,12 +97,17 @@ priv fn hear(mut d: Desk, object: u32, op: u32, b: [u8]) {
         d.closed = true
     } else if object == 1 && op == 1 {
         if word(b, 0) == DONE { d.ready = true }
+        if word(b, 0) == FLIP { d.asked = false }
+    } else if object == FLIP && op == 1 {
+        d.flip = ((word(b, 0).to_u64() << 32) | word(b, 4).to_u64()) * 1000000000 + word(b, 8).to_u64()
+        d.refresh = word(b, 12).to_u64()
     } else if object == REGISTRY && op == 0 {
         let n = word(b, 4).to_u64()
         let name = std.text.from_utf8_lossy(b[8..8 + n - 1])
         if name == "wl_compositor" { d.names[0] = word(b, 0) }
         if name == "wl_shm" { d.names[1] = word(b, 0) }
         if name == "zwlr_layer_shell_v1" { d.names[2] = word(b, 0) }
+        if name == "wp_presentation" { d.names[3] = word(b, 0) }
     } else if object == HELLO && op == 0 {
         d.greeted = true
     } else if object == LAYER && op == 0 {
@@ -142,9 +153,134 @@ pub fn make(settings: Settings, screen: str, w: u64, h: u64) -> Show needs { std
 
 pub fn desktop(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Glue, Base } fails { std.sys.IoError, std.os.Errno, std.Malformed, Refused } {
     if !(std.os.target() is .Linux) { fail Refused { code: "refused", why: "this needs Linux" } }
+    if desktop_gpu(settings)? { return }
+    desktop_shm(settings)?
+}
+
+priv fn gpu_sync_stage(mut stage: lull.Stage) needs { Glue } {
+    if stage.sky_dirty { Glue.gpu_sky(stage.sky.view_of(), stage.w, stage.sky_rows) }
+    if stage.rays_dirty { Glue.gpu_rays(stage.rays_u8.view_of(), stage.w / 8 + 2, stage.h / 8) }
+    for n in 0..stage.strips.len() {
+        if !stage.strips[n].dirty_any { continue }
+        let ring = stage.strips[n].ring
+        let stride = ring * 16 + 16
+        let rows = stage.strips[n].rows
+        let k: u64 = 0
+        while k < ring {
+            if stage.strips[n].dirty_col[k] == 0 {
+                k += 1
+                continue
+            }
+            let end = k + 1
+            while end < ring && stage.strips[n].dirty_col[end] != 0 { end += 1 }
+            Glue.gpu_col(n, stage.strips[n].px.view_of(), stride, rows, k, end - k)
+            k = end
+        }
+    }
+    lull.clear_gpu_dirty(mut stage)
+}
+
+priv fn gpu_present(stage: lull.Stage) -> i32 needs { Glue } {
+    let any_rays = false
+    for b in stage.rays_band { if b != 0 { any_rays = true } }
+    let is_valley: f32 = match stage.world.scene {
+        lull.Scene.Valley => 1.0,
+        _ => 0.0,
+    }
+    let key = stage.world.tone.key
+    let wash = stage.world.tone.wash
+    let params: [f32; 16] = [
+        stage.unit,
+        lull.lane(key, 0), lull.lane(key, 1), lull.lane(key, 2), if any_rays { 1.0 } else { 0.0 },
+        (stage.h / 8 * 7).to_f32(),
+        is_valley, (lull.POOL - 3.0) * stage.unit, stage.roll.to_f32() + stage.world.left, (stage.world.time * 0.16).rem_euclid(4096.0),
+        lull.lane(wash, 0), lull.lane(wash, 1), lull.lane(wash, 2), 0.0, 0.0, 0.0,
+    ]
+    let scrolls: [f32; 12] = [0.0; 12]
+    for n in 0..stage.strips.len() { scrolls[n] = stage.strips[n].scroll_px }
+    Glue.gpu_draw(params[0..16], scrolls[0..stage.strips.len()], stage.sprites.view_of())
+}
+
+priv fn desktop_gpu(settings: Settings) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Glue, Base } fails { std.sys.IoError, Refused } {
+    if !(std.os.target() is .Linux) { return false }
+    let dims: [u64; 2] = [0; 2]
+    if Glue.gpu_open(mut dims) != 0 { return false }
+    let w = dims[0]
+    let h = dims[1]
+    let show = make(settings, "desktop", w, h)
+    let meta: Vec<u64> = Vec.with_capacity(show.stage.strips.len() * 3)
+    for st in show.stage.strips {
+        meta.push(st.top)
+        meta.push(st.rows)
+        meta.push(st.ring)
+    }
+    if Glue.gpu_scene(show.stage.strips.len(), show.stage.sky_rows, show.stage.w / 8 + 2, show.stage.h / 8, meta.view_of()) != 0 {
+        Glue.gpu_close()
+        return false
+    }
+    let info: [u64; 5] = [1, 0, 0, 0, 0]
+    let shown = ""
+    let looked: f64 = 0.0
+    let stage_name = "hidden"
+    let live = false
+    let cooked = false
+    let plan: u64 = 0
+    while Base.stopping() == 0 && info[1] == 0 && info[2] == 0 {
+        let wall = unix()
+        if wall - looked >= LOOK || wall < looked {
+            looked = wall
+            stage_name = if wanted() { "playing" } else { "hidden" }
+            let _ = called()
+            if info[0] != 0 && shown == stage_name { report(mut show, stage_name)? }
+        }
+        if stage_name == "hidden" {
+            live = false
+            cooked = false
+            if shown == stage_name || info[0] == 0 {
+                let _ = Glue.gpu_poll(100, mut info)
+                continue
+            }
+            if Glue.gpu_hide() != 0 { break }
+            shown = stage_name.clone()
+            info[0] = 0
+            continue
+        }
+        let now = std.sys.Clock.now()
+        if cooked && info[0] != 0 && now > plan + 500000000 { cooked = false }
+        if !cooked {
+            if !live {
+                lull.settle(mut show.stage, unix())
+                gpu_sync_stage(mut show.stage)
+                live = true
+            }
+            let d = Desk { sock: -1, out: [], held: [], names: [0; 4], greeted: false, w, h, fresh: false, closed: false, free: [true; 3], ready: true, asked: false, flip: info[3], refresh: info[4], trouble: "" }
+            plan = next_beat(d, plan, std.sys.Clock.now())
+            lull.tick_gpu(mut show.stage, unix() + (plan.to_f64() - std.sys.Clock.now().to_f64()) / 1000000000.0)
+            gpu_sync_stage(mut show.stage)
+            cooked = true
+            continue
+        }
+        if now < plan || info[0] == 0 {
+            let left = if now < plan { plan - now } else { 50000000 }
+            if left < 1000000 { std.sys.Clock.sleep(std.time.nanos(left)) } else { let _ = Glue.gpu_poll((left / 1000000).to_i32(), mut info) }
+            continue
+        }
+        if gpu_present(show.stage) != 0 { break }
+        cooked = false
+        shown = stage_name.clone()
+        info[0] = 0
+    }
+    let resized = info[2] != 0
+    Glue.gpu_close()
+    if resized { fail Refused { code: "failed", why: "the desktop changed size; starting again" } }
+    true
+}
+
+priv fn desktop_shm(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Glue, Base } fails { std.sys.IoError, std.os.Errno, std.Malformed, Refused } {
+    if !(std.os.target() is .Linux) { fail Refused { code: "refused", why: "this needs Linux" } }
     let d = Desk {
-        sock: call(door()?)?, out: [], held: [], names: [0; 3], greeted: false, w: 0, h: 0, fresh: false, closed: false,
-        free: [true; 3], ready: true, trouble: "",
+        sock: call(door()?)?, out: [], held: [], names: [0; 4], greeted: false, w: 0, h: 0, fresh: false, closed: false,
+        free: [true; 3], ready: true, asked: false, flip: 0, refresh: 0, trouble: "",
     }
     say(mut d, 1, 1, [REGISTRY])
     say(mut d, 1, 0, [HELLO])
@@ -177,54 +313,150 @@ pub fn desktop(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Cloc
     for n in 0..PAGES { say(mut d, POOL, 0, [POOL + 1 + n.to_u32(), (n * one).to_u32(), w.to_u32(), h.to_u32(), (w * 4).to_u32(), 0]) }
     say(mut d, COMPOSITOR, 1, [SOLID])
     say(mut d, SOLID, 1, [0, 0, w.to_u32(), h.to_u32()])
+    if d.names[3] != 0 { bind(mut d, 3, "wp_presentation", 1, CLOCKS) } else { say(mut d, COMPOSITOR, 1, [CLOCKS]) }
     flush(mut d, -1)?
     let show = make(settings, "desktop", w, h)
-    let stale: [u64; 3] = [0; 3]
+    let stale: Vec<bool> = Vec.filled((h + BAND - 1) / BAND * PAGES, true)
     let shown = ""
-    let last: i64 = 0
     let clear: Vec<u32> = []
+    let looked: f64 = 0.0
+    let stage = "hidden"
+    let cooked = PAGES
+    let live = false
+    let whole = true
+    let plan: u64 = 0
     while Base.stopping() == 0 && !d.closed && !d.fresh {
-        let stage = if wanted() { "playing" } else { "hidden" }
-        if called() { shown = "" }
-        if d.ready && shown == stage { report(mut show, stage)? }
+        let wall = unix()
+        if wall - looked >= LOOK || wall < looked {
+            looked = wall
+            stage = if wanted() { "playing" } else { "hidden" }
+            if called() { whole = true }
+            if d.ready && shown == stage { report(mut show, stage)? }
+        }
         let slot = if d.free[0] { 0u64 } else if d.free[1] { 1 } else if d.free[2] { 2 } else { PAGES }
-        let beat = (unix() * lull.RATE).floor().to_i64()
-        let due = shown != stage || (stage == "playing" && beat > last)
-        if !due || !d.ready || slot == PAGES {
-            let nap: i32 = if stage == "hidden" || !d.ready { 250 } else { until(beat + 1) }
-            listen(mut d, nap)?
+        if stage == "hidden" {
+            cooked = PAGES
+            live = false
+            whole = true
+            if shown == stage || !d.ready || slot == PAGES {
+                rest(mut d, 100000000)?
+                continue
+            }
+            if clear.len() == 0 { clear = Vec.filled(w * h, 0) }
+            Glue.put(pool, clear.view_of(), slot * one)?
+            for b in mut stale { b = true }
+            turn_page(mut d, slot, w, h, show.stage.dirty_band.view_of()[0..0], 0)
+            shown = stage.clone()
             flush(mut d, -1)?
             continue
         }
-        let from: u64 = 0
-        if stage == "playing" {
-            if shown != stage {
-                lull.settle(mut show.stage, unix())
-                beat = (unix() * lull.RATE).floor().to_i64()
-            }
-            from = lull.tick(mut show.stage, beat.to_f64() / lull.RATE)
-            if shown != stage { from = 0 }
-            for n in 0..PAGES { if from < stale[n] { stale[n] = from } }
-            blit(pool, show.stage, w, h, w, stale[slot], slot * one)?
-            stale[slot] = h
-        } else {
-            if clear.len() == 0 { clear = Vec.filled(w * h, 0) }
-            Glue.put(pool, clear.view_of(), slot * one)?
-            stale = [0; 3]
+        let now = std.sys.Clock.now()
+        if cooked < PAGES && d.ready && now > plan + 500000000 {
+            cooked = PAGES
+            whole = true
         }
-        say(mut d, SURFACE, 1, [POOL + 1 + slot.to_u32(), 0, 0])
-        say(mut d, SURFACE, 9, [0, from.to_u32(), w.to_u32(), (h - from).to_u32()])
-        say(mut d, SURFACE, 4, [if stage == "playing" { SOLID } else { 0 }])
-        say(mut d, SURFACE, 3, [DONE])
-        say(mut d, SURFACE, 6, [])
-        d.free[slot] = false
-        d.ready = false
-        last = beat
+        if cooked == PAGES {
+            if slot == PAGES {
+                rest(mut d, 50000000)?
+                continue
+            }
+            if !live {
+                lull.settle(mut show.stage, unix())
+                live = true
+            }
+            plan = next_beat(d, plan, std.sys.Clock.now())
+            lull.tick(mut show.stage, unix() + (plan.to_f64() - std.sys.Clock.now().to_f64()) / 1000000000.0)
+            stain(show.stage.dirty_band.view_of(), mut stale)
+            wipe(pool, show.stage, w, h, slot, mut stale)?
+            cooked = slot
+            continue
+        }
+        if now < plan || !d.ready {
+            rest(mut d, if now < plan { plan - now } else { 50000000 })?
+            continue
+        }
+        turn_page(mut d, cooked, w, h, if whole { show.stage.dirty_band.view_of()[0..0] } else { show.stage.dirty_band.view_of() }, SOLID)
+        cooked = PAGES
+        whole = false
         shown = stage.clone()
         flush(mut d, -1)?
     }
     if d.fresh { fail Refused { code: "failed", why: "the desktop changed size; starting again" } }
     complain(d)?
+}
+
+priv fn rest(mut d: Desk, left: u64) needs { std.sys.Clock, Glue } fails { Refused, std.os.Errno } {
+    if left < 1000000 { std.sys.Clock.sleep(std.time.nanos(left)) } else { listen(mut d, (left / 1000000).to_i32())? }
+    flush(mut d, -1)?
+}
+
+priv fn turn_page(mut d: Desk, slot: u64, w: u64, h: u64, dirty: [u8], solid: u32) {
+    say(mut d, SURFACE, 1, [POOL + 1 + slot.to_u32(), 0, 0])
+    if dirty.len() == 0 {
+        say(mut d, SURFACE, 9, [0, 0, w.to_u32(), h.to_u32()])
+    } else {
+        let bands = dirty.len()
+        let b: u64 = 0
+        while b < bands {
+            if dirty[b] == 0 {
+                b += 1
+                continue
+            }
+            let end = b + 1
+            while end < bands && dirty[end] != 0 { end += 1 }
+            let y0 = b * BAND
+            let y1 = if end * BAND < h { end * BAND } else { h }
+            if y1 > y0 { say(mut d, SURFACE, 9, [0, y0.to_u32(), w.to_u32(), (y1 - y0).to_u32()]) }
+            b = end
+        }
+    }
+    say(mut d, SURFACE, 4, [solid])
+    say(mut d, SURFACE, 3, [DONE])
+    if d.names[3] != 0 && !d.asked {
+        say(mut d, CLOCKS, 1, [SURFACE, FLIP])
+        d.asked = true
+    }
+    say(mut d, SURFACE, 6, [])
+    d.free[slot] = false
+    d.ready = false
+}
+
+priv fn stain(dirty: [u8], mut stale: Vec<bool>) {
+    let bands = dirty.len()
+    for n in 0..PAGES {
+        for b in 0..bands { if dirty[b] != 0 { stale[n * bands + b] = true } }
+    }
+}
+
+priv fn wipe(pool: i32, stage: lull.Stage, w: u64, h: u64, slot: u64, mut stale: Vec<bool>) needs { Glue } fails { std.os.Errno } {
+    let bands = (h + BAND - 1) / BAND
+    let b: u64 = 0
+    while b < bands {
+        let end = b
+        while end < bands && stale[slot * bands + end] {
+            stale[slot * bands + end] = false
+            end += 1
+        }
+        blit(pool, stage, w, h, w, b * BAND, end * BAND, slot * w * h * 4)?
+        b = end + 1
+    }
+}
+
+priv fn next_beat(d: Desk, plan: u64, now: u64) -> u64 {
+    let beat = 1000000000.0 / lull.RATE
+    if d.refresh < 2000000 || d.refresh > 50000000 {
+        let next = plan + beat.to_u64()
+        return if next < now { now } else { next }
+    }
+    let gap = ((beat / d.refresh.to_f64() + 0.4).floor().to_u64()) * d.refresh
+    let aim = d.refresh / 4
+    let next = plan + (if gap == 0 { d.refresh } else { gap })
+    if next < now || next < d.flip {
+        let from = if now > d.flip { now - d.flip } else { 0 }
+        return d.flip + (from / d.refresh + 1) * d.refresh + aim
+    }
+    let off = (next - d.flip) % d.refresh
+    if off < aim { next + (aim - off) / 4 } else if off < aim + d.refresh / 2 { next - (off - aim) / 4 } else { next + (aim + d.refresh - off) / 4 }
 }
 
 priv fn complain(d: Desk) fails { Refused } { if d.trouble != "" { fail Refused { code: "failed", why: "the desktop closed the picture: ${d.trouble}" } } }

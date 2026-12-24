@@ -41,7 +41,7 @@ pub fn grain(x: u64, y: u64) -> f32 {
 
 @inline(always) @overflow(wrap)
 pub fn pack(shown: simd<f32, 4>, speck: f32, cover: u32) -> u32 {
-    let v = std.simd.f32x4.to_u32(std.simd.f32x4.min(std.simd.f32x4.max(shown * four(255.0) + four(speck), four(0.0)), four(255.0)))
+    let v = std.simd.f32x4.to_u32(std.simd.f32x4.min(std.simd.f32x4.max(shown * four(255.0) + four(speck), four(0.0)), four(cover.to_f32())))
     (cover << 24) | (std.simd.u32x4.lane(v, 0) << 16) | (std.simd.u32x4.lane(v, 1) << 8) | std.simd.u32x4.lane(v, 2)
 }
 

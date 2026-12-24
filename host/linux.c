@@ -19,6 +19,9 @@
 #include <unistd.h>
 
 static volatile sig_atomic_t leaving, entering;
+static int pool_fd = -1;
+static void *pool_ptr = NULL;
+static uint64_t pool_size = 0;
 
 static void on_leave(int n) { (void)n; leaving = 1; }
 static void on_enter(int n) { (void)n; entering = 1; }
@@ -31,8 +34,13 @@ static int catch(int n, void (*f)(int)) {
 }
 
 int32_t lull_put(int32_t fd, const uint32_t *p, size_t n, uint64_t at) {
+    size_t bytes = n * 4;
+    if (fd == pool_fd && pool_ptr && at + bytes <= pool_size) {
+        memcpy((char *)pool_ptr + at, p, bytes);
+        return 0;
+    }
     const char *from = (const char *)p;
-    size_t left = n * 4;
+    size_t left = bytes;
     while (left) {
         ssize_t did = pwrite(fd, from, left, (off_t)at);
         if (did < 0 && errno == EINTR) continue;
@@ -107,11 +115,23 @@ int32_t lull_key(int32_t ms) {
 }
 
 int32_t lull_pool(uint64_t size) {
+    if (pool_ptr) {
+        munmap(pool_ptr, (size_t)pool_size);
+        pool_ptr = NULL;
+        pool_fd = -1;
+        pool_size = 0;
+    }
     int fd = memfd_create("lull", MFD_CLOEXEC);
     if (fd < 0) return -1;
     if (ftruncate(fd, (off_t)size)) {
         close(fd);
         return -1;
+    }
+    void *m = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (m != MAP_FAILED) {
+        pool_fd = fd;
+        pool_ptr = m;
+        pool_size = size;
     }
     return fd;
 }

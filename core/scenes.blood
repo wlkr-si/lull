@@ -43,9 +43,16 @@ pub fn ink(w: World, props: [Prop], lamps: [Lamp], layer: u64, x: f32, y: f32, s
     }
 }
 
-pub fn dress(w: World, props: [Prop], lamps: [Lamp], roll: f32, from: u64, mut frame: [u32]) {
+pub fn dress(w: World, props: [Prop], lamps: [Lamp], roll: f32, mut frame: [u32], mut undo: Undo) {
     match w.scene {
-        Scene.Valley => valley_dress(w, props, lamps, roll, from, mut frame),
-        Scene.Dunes => dunes_dress(w, roll, from, mut frame),
+        Scene.Valley => valley_dress(w, props, lamps, roll, mut frame, mut undo),
+        Scene.Dunes => dunes_dress(w, roll, mut frame, mut undo),
+    }
+}
+
+pub fn collect_dress(w: World, props: [Prop], lamps: [Lamp], roll: f32, mut out: Vec<f32>) {
+    match w.scene {
+        Scene.Valley => valley_collect(w, props, lamps, roll, mut out),
+        Scene.Dunes => dunes_collect(w, roll, mut out),
     }
 }

@@ -87,21 +87,25 @@ sky, save it with `lull settings set place`, or add `--lat` and `--lon`.
 `--side right` on the other. They never talk to each other: both work it out from the clock.
 
 **At boot.** `units/lull.service` runs it on a console, with your options in `/srv/lull/lull.env`
-as `LULL_ARGS=--scene dunes`. Any key brings the login prompt, and the picture returns once the
+as `LULL_ARGS=--scene dunes`. It goes ahead of other work, so the picture stays smooth on a busy
+machine. Any key brings the login prompt, and the picture returns once the
 prompt has been unused for five minutes.
 
 ## What it needs
 
-On a Mac: Apple silicon and macOS 15 or newer. It uses about a third of one processor core while
-the picture is up and almost nothing while it waits.
+On a Mac: Apple silicon and macOS 15 or newer. It uses Metal while the picture is up (light on
+the processor) and almost nothing while it waits.
 
 On Linux:
 
 - x86-64 with glibc 2.38 or newer. `lull-x86-64-v3` is faster on processors from about
   2013 on; `v2` runs on older ones too.
 - For the desktop, the layer shell protocol, which GNOME doesn't have. It is tested on Hyprland.
-- For the console, `/dev/fb0` with 32-bit colour.
-- Part of one processor core: about 20% on a 2019 desktop, 45% on a 2009 server, at 2560x1440.
+  When Wayland EGL and OpenGL ES 3.0 are installed it composites on the graphics chip (~5% of one
+  processor core on a 2019 desktop at 2560x1440), falling back automatically to the processor.
+- For the console, `/dev/fb0` with 32-bit colour. On the processor it uses around 65% of one core
+  on a 2009 server at 2560x1440 (about 85 MB of memory) at 30 frames a second.
+- Set `LULL_NO_GPU=1` on either platform to force the processor path.
 
 There is no Windows version yet. [Issues](https://github.com/wlkr-si/lull/issues) has what
 is being worked on.

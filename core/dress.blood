@@ -1,45 +1,130 @@
 namespace lull
 
-priv fn spot(w: World, from: u64, x: f32, y: f32, size: f32, halo: f32, hue: simd<f32, 4>, power: f32, mut frame: [u32]) {
+@inline(always) @overflow(wrap)
+priv fn premul_rgb(r: u32, g: u32, b: u32, a: u32) -> u32 {
+    (a << 24) | (((r * a) >> 8) << 16) | (((g * a) >> 8) << 8) | ((b * a) >> 8)
+}
+
+@inline(always)
+priv fn rgb_u32(hue: simd<f32, 4>) -> (u32, u32, u32) {
+    let v = std.simd.f32x4.to_u32(std.simd.f32x4.min(std.simd.f32x4.max(hue * four(255.0) + four(0.5), four(0.0)), four(255.0)))
+    (std.simd.u32x4.lane(v, 0), std.simd.u32x4.lane(v, 1), std.simd.u32x4.lane(v, 2))
+}
+
+@inline(always)
+priv fn mark_bands(y0: u64, y1: u64, mut undo: Undo) {
+    if y0 >= y1 { return }
+    let b0 = y0 / 8
+    let b1 = (y1 - 1) / 8 + 1
+    let lim = if b1 < undo.bands.len() { b1 } else { undo.bands.len() }
+    for b in b0..lim { undo.bands[b] = 1 }
+}
+
+@overflow(wrap)
+pub fn spot(w: World, x: f32, y: f32, size: f32, halo: f32, hue: simd<f32, 4>, power: f32, mut frame: [u32], mut undo: Undo) {
+    if power < 0.004 { return }
     let px = x * w.unit
     let py = y * w.unit
-    let reach = (high(size + 1.0, halo) * w.unit + 1.0).ceil().to_i64()
-    for b in -reach..reach + 1 {
-        let gy = py.floor().to_i64() + b
-        if gy < from.to_i64() || gy >= w.h.to_i64() { continue }
-        for a in -reach..reach + 1 {
-            let gx = px.floor().to_i64() + a
-            if gx < 0 || gx >= w.w.to_i64() { continue }
-            let dx = gx.to_f32() + 0.5 - px
+    let rad = high(size + 1.0, halo)
+    let reach = (rad * w.unit + 1.0).ceil().to_i64()
+    let gx0 = high_of(0, px.floor().to_i64() - reach)
+    let gx1 = low_of(w.w.to_i64(), px.floor().to_i64() + reach + 1)
+    let gy0 = high_of(0, py.floor().to_i64() - reach)
+    let gy1 = low_of(w.h.to_i64(), py.floor().to_i64() + reach + 1)
+    if gx0 >= gx1 || gy0 >= gy1 { return }
+    mark_bands(gy0.to_u64(), gy1.to_u64(), mut undo)
+    let (cr, cg, cb) = rgb_u32(hue)
+    let inv_u = 1.0 / w.unit
+    if halo <= 0.0 {
+        let outer = (size + 0.8) * w.unit
+        let inner = high(0.0, size - 0.8) * w.unit
+        let max_d2 = outer * outer
+        let min_d2 = inner * inner
+        let inv_span = 1.0 / high(max_d2 - min_d2, 0.001)
+        let full_a = (255.0 * power).to_u32_sat()
+        let full_px = premul_rgb(cr, cg, cb, full_a)
+        let scale = 255.0 * power
+        for gy in gy0..gy1 {
             let dy = gy.to_f32() + 0.5 - py
-            let q = (dx * dx + dy * dy).sqrt() / w.unit
+            let dy2 = dy * dy
+            let row = gy.to_u64() * w.w
+            for gx in gx0..gx1 {
+                let dx = gx.to_f32() + 0.5 - px
+                let d2 = dx * dx + dy2
+                if d2 >= max_d2 { continue }
+                let px_val = if d2 <= min_d2 {
+                    full_px
+                } else {
+                    let a = ((max_d2 - d2) * inv_span * scale).to_u32_sat()
+                    if a == 0 { continue }
+                    premul_rgb(cr, cg, cb, a)
+                }
+                let at = row + gx.to_u64()
+                let old = frame[at]
+                undo.at.push(at.to_u32())
+                undo.px.push(old)
+                frame[at] = lap(old, px_val)
+            }
+        }
+        return
+    }
+    let inv_h = 1.0 / high(halo, 0.01)
+    let max_d2 = rad * rad * w.unit * w.unit
+    let scale = 255.0 * power
+    for gy in gy0..gy1 {
+        let dy = gy.to_f32() + 0.5 - py
+        let dy2 = dy * dy
+        let row = gy.to_u64() * w.w
+        for gx in gx0..gx1 {
+            let dx = gx.to_f32() + 0.5 - px
+            let d2 = dx * dx + dy2
+            if d2 >= max_d2 { continue }
+            let q = d2.sqrt() * inv_u
             let core = cut(q - size, 1.6)
-            let far = high(0.0, 1.0 - q / high(halo, 0.01))
-            let glow = if halo > 0.0 { 0.46 * far * far * far } else { 0.0 }
-            let a2 = (core + glow * (1.0 - core)) * power
-            if a2 < 0.004 { continue }
-            let at = gy.to_u64() * w.w + gx.to_u64()
-            frame[at] = lap(frame[at], pack(hue * four(a2), 0.5, (a2 * 255.0).to_u32_sat()))
+            let far = high(0.0, 1.0 - q * inv_h)
+            let glow = 0.46 * far * far * far
+            let a = ((core + glow * (1.0 - core)) * scale).to_u32_sat()
+            if a == 0 { continue }
+            let at = row + gx.to_u64()
+            let old = frame[at]
+            undo.at.push(at.to_u32())
+            undo.px.push(old)
+            frame[at] = lap(old, premul_rgb(cr, cg, cb, a))
         }
     }
 }
 
-priv fn puff(w: World, from: u64, x: f32, y: f32, r: f32, hue: simd<f32, 4>, power: f32, mut frame: [u32]) {
+@overflow(wrap)
+priv fn puff(w: World, x: f32, y: f32, r: f32, hue: simd<f32, 4>, power: f32, mut frame: [u32], mut undo: Undo) {
     let px = x * w.unit
     let py = y * w.unit
+    let max_q = r + 2.5
     let reach = ((r + 3.0) * w.unit + 1.0).ceil().to_i64()
-    for b in -reach..reach + 1 {
-        let gy = py.floor().to_i64() + b
-        if gy < from.to_i64() || gy >= w.h.to_i64() { continue }
-        for a in -reach..reach + 1 {
-            let gx = px.floor().to_i64() + a
-            if gx < 0 || gx >= w.w.to_i64() { continue }
+    let gx0 = high_of(0, px.floor().to_i64() - reach)
+    let gx1 = low_of(w.w.to_i64(), px.floor().to_i64() + reach + 1)
+    let gy0 = high_of(0, py.floor().to_i64() - reach)
+    let gy1 = low_of(w.h.to_i64(), py.floor().to_i64() + reach + 1)
+    if gx0 >= gx1 || gy0 >= gy1 { return }
+    mark_bands(gy0.to_u64(), gy1.to_u64(), mut undo)
+    let (cr, cg, cb) = rgb_u32(hue)
+    let inv_u = 1.0 / w.unit
+    let max_d2 = max_q * max_q * w.unit * w.unit
+    let scale = 255.0 * power
+    for gy in gy0..gy1 {
+        let dy = gy.to_f32() + 0.5 - py
+        let dy2 = dy * dy
+        let row = gy.to_u64() * w.w
+        for gx in gx0..gx1 {
             let dx = gx.to_f32() + 0.5 - px
-            let dy = gy.to_f32() + 0.5 - py
-            let a2 = cut((dx * dx + dy * dy).sqrt() / w.unit - r, 5.0) * power
-            if a2 < 0.004 { continue }
-            let at = gy.to_u64() * w.w + gx.to_u64()
-            frame[at] = lap(frame[at], pack(hue * four(a2), 0.5, (a2 * 255.0).to_u32_sat()))
+            let d2 = dx * dx + dy2
+            if d2 >= max_d2 { continue }
+            let a = (cut(d2.sqrt() * inv_u - r, 5.0) * scale).to_u32_sat()
+            if a == 0 { continue }
+            let at = row + gx.to_u64()
+            let old = frame[at]
+            undo.at.push(at.to_u32())
+            undo.px.push(old)
+            frame[at] = lap(old, premul_rgb(cr, cg, cb, a))
         }
     }
 }
@@ -55,77 +140,121 @@ priv fn reach(over: f32, by: f32, unit: f32, r: f32, size: i64) -> (i64, i64) {
     (high_of(0, hold(mid - half, -1.0, 4096.0).floor().to_i64()), low_of(size, hold(mid + half, -1.0, 4096.0).ceil().to_i64()))
 }
 
-priv fn turn_mill(w: World, lamps: [Lamp], from: u64, roll: f32, p: Prop, mut frame: [u32]) {
+@overflow(wrap)
+priv fn turn_mill(w: World, lamps: [Lamp], roll: f32, p: Prop, mut frame: [u32], mut undo: Undo) {
     let hx = p.x - roll
     let hy = p.y - 246.0
     let lit = shine(lamps, w.night, p.x, hy + 70.0)
     let glow = (four(1.0) + lit * four(1.7)) / (four(1.0) + lit * four(0.55))
+    let (sr, sg, sb) = rgb_u32(std.simd.f32x4.min(hex(0x6B4238) * w.tone.wash * glow, four(1.0)))
+    let (wr, wg, wb) = rgb_u32(std.simd.f32x4.min(hex(0x7E5146) * w.tone.wash * glow, four(1.0)))
+    let cloth_r: [u32; 26] = [0; 26]
+    let cloth_g: [u32; 26] = [0; 26]
+    let cloth_b: [u32; 26] = [0; 26]
+    for k in 0..26 {
+        let sheet = blend(hex(0xF6E6C4), hex(0xD9A98A), smooth(4.0, 25.0, k.to_f32()))
+        let (cr, cg, cb) = rgb_u32(std.simd.f32x4.min(sheet * w.tone.wash * glow, four(1.0)))
+        cloth_r[k] = cr
+        cloth_g[k] = cg
+        cloth_b[k] = cb
+    }
     let r = 147.0 * w.unit
     let (sn, cs) = (w.time * 0.21 + p.x).sin_cos()
     let x0 = ((hx * w.unit) - r).floor().to_i64()
     let y0 = ((hy * w.unit) - r).floor().to_i64()
     let size = (2.0 * r).ceil().to_i64()
-    for b in 0..size {
-        let gy = y0 + b
-        if gy < from.to_i64() || gy >= w.h.to_i64() { continue }
-        let ry = hy - (gy.to_f32() + 0.5) / w.unit
+    let gy0 = high_of(0, y0)
+    let gy1 = low_of(w.h.to_i64(), y0 + size)
+    if gy0 >= gy1 { return }
+    mark_bands(gy0.to_u64(), gy1.to_u64(), mut undo)
+    let inv_u = 1.0 / w.unit
+    for gy in gy0..gy1 {
+        let ry = hy - (gy.to_f32() + 0.5) * inv_u
+        let ry2 = ry * ry
         let (a0, a1) = reach(-ry * sn, cs, w.unit, r, size)
         let (b0, b1) = reach(ry * cs, sn, w.unit, r, size)
+        let row = gy.to_u64() * w.w
         for a in low_of(a0, b0)..high_of(a1, b1) {
             if (a < a0 || a >= a1) && (a < b0 || a >= b1) { continue }
             let gx = x0 + a
             if gx < 0 || gx >= w.w.to_i64() { continue }
-            let got = sails(w, (gx.to_f32() + 0.5) / w.unit - hx, ry, sn, cs)
-            if got.a <= 0.0 { continue }
-            let at = gy.to_u64() * w.w + gx.to_u64()
-            let c = std.simd.f32x4.min(got.c * glow, four(1.0))
-            frame[at] = lap(frame[at], pack(c * four(got.a), 0.5, (got.a * 255.0).to_u32_sat()))
+            let dx = (gx.to_f32() + 0.5) * inv_u - hx
+            let r2 = dx * dx + ry2
+            let px_val: u32 = 0
+            if r2 < 81.0 {
+                let alpha = (cut(r2.sqrt() - 8.0, 1.8) * 255.0).to_u32_sat()
+                if alpha == 0 { continue }
+                px_val = premul_rgb(sr, sg, sb, alpha)
+            } else if r2 < 21316.0 {
+                let u0 = dx * cs + ry * sn
+                let v0 = ry * cs - dx * sn
+                if u0.abs() > 27.0 && v0.abs() > 27.0 { continue }
+                let u: f32 = 0.0
+                let v: f32 = 0.0
+                if u0 > 4.0 && v0 > -4.0 && v0 < 26.0 {
+                    u = u0
+                    v = v0
+                } else if v0 > 4.0 && u0 > -26.0 && u0 < 4.0 {
+                    u = v0
+                    v = -u0
+                } else if u0 < -4.0 && v0 > -26.0 && v0 < 4.0 {
+                    u = -u0
+                    v = -v0
+                } else if v0 < -4.0 && u0 > -4.0 && u0 < 26.0 {
+                    u = -v0
+                    v = u0
+                } else { continue }
+                if u >= 144.0 { continue }
+                let spar = v.abs() - 2.6
+                if spar < 1.0 {
+                    let alpha = (cut(spar, 1.8) * 255.0).to_u32_sat()
+                    if alpha == 0 { continue }
+                    px_val = premul_rgb(sr, sg, sb, alpha)
+                } else {
+                    let cloth = high(high(30.0 - u, u - 138.0), high(3.0 - v, v - 25.0))
+                    if cloth >= 0.0 { continue }
+                    let alpha = (cut(cloth, 1.8) * 255.0).to_u32_sat()
+                    if alpha == 0 { continue }
+                    let weave = high(cloth + 2.6, 2.0 - ((u - 30.0) / 18.0 - ((u - 30.0) / 18.0).floor()) * 18.0)
+                    if weave > 0.0 {
+                        px_val = premul_rgb(wr, wg, wb, alpha)
+                    } else {
+                        let vi = bound(v.to_u32_sat().to_u64(), 0, 25)
+                        px_val = premul_rgb(cloth_r[vi], cloth_g[vi], cloth_b[vi], alpha)
+                    }
+                }
+            } else { continue }
+            let at = row + gx.to_u64()
+            let old = frame[at]
+            undo.at.push(at.to_u32())
+            undo.px.push(old)
+            frame[at] = lap(old, px_val)
         }
     }
 }
 
-priv fn smoke(w: World, from: u64, roll: f32, p: Prop, mut frame: [u32]) {
+priv fn smoke(w: World, roll: f32, p: Prop, mut frame: [u32], mut undo: Undo) {
     let flip: f32 = if (p.seed & 1) == 1 { -1.0 } else { 1.0 }
     let hue = blend(w.tone.haze, blend(w.tone.key, hex(0xFFFFFF), 0.4), 0.42)
     for n in 0..6 {
         let ahead = w.time * 0.075 + n.to_f32() / 6.0 + p.seed.to_f32() * 0.37
         let t = ahead - ahead.floor()
         let x = p.x - roll + flip * 51.0 + t * t * 62.0 + 7.0 * (t * 7.0 + n.to_f32()).sin()
-        puff(w, from, x, p.y - 178.0 - t * 150.0, 6.0 + 21.0 * t, hue, 0.42 * (1.0 - t) * smooth(0.0, 0.08, t), mut frame)
+        puff(w, x, p.y - 178.0 - t * 150.0, 6.0 + 21.0 * t, hue, 0.42 * (1.0 - t) * smooth(0.0, 0.08, t), mut frame, mut undo)
     }
 }
 
-priv fn ripple(w: World, roll: f32, mut frame: [u32]) {
-    let row = index((POOL - 3.0) * w.unit)
-    while row < w.h {
-        let y = row.to_f32() / w.unit
-        let deep = 0.30 * smooth(POOL + 70.0, POOL, y)
-        let start = row * w.w
-        for k in 0..w.w / 4 {
-            let shine: u32 = 1
-            for i in start + k * 4..start + k * 4 + 4 {
-                let p = frame[i]
-                if (p >> 24) != 254 { continue }
-                if shine == 1 {
-                    let x = (k * 4).to_f32() / w.unit + roll
-                    let a = deep * smooth(0.62, 0.80, noise(x / 46.0 + (w.time * 0.16).rem_euclid(4096.0), y / 6.0, 283))
-                    shine = pack(hex(0x9CF6FF) * four(a), 0.5, (a * 255.0).to_u32_sat())
-                }
-                frame[i] = lap(p | 0xFF000000, shine)
-            }
-        }
-        row += 1
-    }
-}
-
-pub fn valley_dress(w: World, props: [Prop], lamps: [Lamp], roll: f32, from: u64, mut frame: [u32]) {
+pub fn valley_dress(w: World, props: [Prop], lamps: [Lamp], roll: f32, mut frame: [u32], mut undo: Undo) {
     let wide = w.w.to_f32() / w.unit
     for p in props {
         if p.kind != 2 || p.x < roll - 220.0 || p.x > roll + wide + 220.0 { continue }
-        if p.seed >= 256 { turn_mill(w, lamps, from, roll, p, mut frame) } else { smoke(w, from, roll, p, mut frame) }
+        if p.seed >= 256 { turn_mill(w, lamps, roll, p, mut frame, mut undo) } else { smoke(w, roll, p, mut frame, mut undo) }
     }
-    ripple(w, roll, mut frame)
     let start = (roll / 96.0).floor()
+    let snow_hue = blend(hex(0xFFFFFF), w.tone.key, 0.35) * four(mix(0.72, 1.0, w.sun))
+    let snow_power = 0.80 * w.flakes
+    let fire_hue = blend(hex(0xFFF6D0), hex(0xDCFF6A), w.night)
+    let fire_base = mix(0.12, 1.0, w.night)
     let n: f32 = 0.0
     while n * 96.0 < wide + 192.0 {
         let i = start + n - 1.0
@@ -138,13 +267,13 @@ pub fn valley_dress(w: World, props: [Prop], lamps: [Lamp], roll: f32, from: u64
         if hash(id, 331) > 0.24 && w.snow < 0.5 {
             let y = ground_y(x) - 26.0 - 150.0 * hash(id, 335) + 24.0 * (w.time * slow * 1.6 + phase * 2.0).sin()
             let pulse = smooth(-0.3, 0.8, (w.time * (0.9 + slow) + phase * 3.0).sin())
-            spot(w, from, x - roll, y, 2.2, 22.0, blend(hex(0xFFF6D0), hex(0xDCFF6A), w.night), mix(0.12, 1.0, w.night) * pulse, mut frame)
+            spot(w, x - roll, y, 2.2, 22.0, fire_hue, fire_base * pulse, mut frame, mut undo)
         }
         if w.fall > 0.2 {
             let ahead = w.time * (0.05 + 0.03 * slow) + hash(id, 336)
             let t = ahead - ahead.floor()
             let hue = blend(hex(0xE2583A), hex(0xFFC04A), hash(id, 337)) * blend(four(1.0), w.tone.wash, 0.8)
-            spot(w, from, x - roll, mix(700.0, ground_y(x) - 4.0, t), 3.4, 0.0, hue, smooth(0.0, 0.08, t) * smooth(1.0, 0.94, t), mut frame)
+            spot(w, x - roll, mix(700.0, ground_y(x) - 4.0, t), 3.4, 0.0, hue, smooth(0.0, 0.08, t) * smooth(1.0, 0.94, t), mut frame, mut undo)
         }
         if w.flakes > 0.02 {
             for k in 0..14 {
@@ -154,8 +283,103 @@ pub fn valley_dress(w: World, props: [Prop], lamps: [Lamp], roll: f32, from: u64
                 let ahead = w.time * 0.020 * deep + hash(kid, 343)
                 let y = (ahead - ahead.floor()) * 1080.0
                 let fx = (i + hash(kid, 344)) * 96.0 + 20.0 * (w.time * 0.5 * deep + phase + k.to_f32()).sin()
-                if y > ground_y(fx) - 2.0 { continue }
-                spot(w, from, fx - roll, y, size, 0.0, blend(hex(0xFFFFFF), w.tone.key, 0.35) * four(mix(0.72, 1.0, w.sun)), 0.80 * w.flakes, mut frame)
+                if y > 914.0 && y > ground_y(fx) - 2.0 { continue }
+                spot(w, fx - roll, y, size, 0.0, snow_hue, snow_power, mut frame, mut undo)
+            }
+        }
+    }
+}
+
+priv fn push_sprite(x: f32, y: f32, r: f32, halo: f32, cr: f32, cg: f32, cb: f32, power: f32, kind: f32, e0: f32, e1: f32, mut out: Vec<f32>) {
+    out.push(x)
+    out.push(y)
+    out.push(r)
+    out.push(halo)
+    out.push(cr)
+    out.push(cg)
+    out.push(cb)
+    out.push(power)
+    out.push(kind)
+    out.push(e0)
+    out.push(e1)
+    out.push(0.0)
+}
+
+priv fn push_spot(w: World, x: f32, y: f32, size: f32, halo: f32, hue: simd<f32, 4>, power: f32, mut out: Vec<f32>) {
+    if power < 0.004 { return }
+    let rad = high(size + 1.0, halo)
+    let wide = w.w.to_f32() / w.unit
+    let tall = w.h.to_f32() / w.unit
+    if x + rad < 0.0 || x - rad > wide || y + rad < 0.0 || y - rad > tall { return }
+    push_sprite(x, y, size, halo, lane(hue, 0), lane(hue, 1), lane(hue, 2), power, 0.0, 0.0, 0.0, mut out)
+}
+
+priv fn push_puff(w: World, x: f32, y: f32, r: f32, hue: simd<f32, 4>, power: f32, mut out: Vec<f32>) {
+    if power < 0.004 { return }
+    let rad = r + 3.0
+    let wide = w.w.to_f32() / w.unit
+    let tall = w.h.to_f32() / w.unit
+    if x + rad < 0.0 || x - rad > wide || y + rad < 0.0 || y - rad > tall { return }
+    push_sprite(x, y, r, 0.0, lane(hue, 0), lane(hue, 1), lane(hue, 2), power, 1.0, 0.0, 0.0, mut out)
+}
+
+pub fn valley_collect(w: World, props: [Prop], lamps: [Lamp], roll: f32, mut out: Vec<f32>) {
+    let wide = w.w.to_f32() / w.unit
+    for p in props {
+        if p.kind != 2 || p.x < roll - 220.0 || p.x > roll + wide + 220.0 { continue }
+        if p.seed >= 256 {
+            let hx = p.x - roll
+            let hy = p.y - 246.0
+            let lit = shine(lamps, w.night, p.x, hy + 70.0)
+            let glow = (four(1.0) + lit * four(1.7)) / (four(1.0) + lit * four(0.55))
+            let (sn, cs) = (w.time * 0.21 + p.x).sin_cos()
+            push_sprite(hx, hy, 147.0, 0.0, lane(glow, 0), lane(glow, 1), lane(glow, 2), 1.0, 2.0, sn, cs, mut out)
+        } else {
+            let flip: f32 = if (p.seed & 1) == 1 { -1.0 } else { 1.0 }
+            let hue = blend(w.tone.haze, blend(w.tone.key, hex(0xFFFFFF), 0.4), 0.42)
+            for n in 0..6 {
+                let ahead = w.time * 0.075 + n.to_f32() / 6.0 + p.seed.to_f32() * 0.37
+                let t = ahead - ahead.floor()
+                let x = p.x - roll + flip * 51.0 + t * t * 62.0 + 7.0 * (t * 7.0 + n.to_f32()).sin()
+                push_puff(w, x, p.y - 178.0 - t * 150.0, 6.0 + 21.0 * t, hue, 0.42 * (1.0 - t) * smooth(0.0, 0.08, t), mut out)
+            }
+        }
+    }
+    let start = (roll / 96.0).floor()
+    let snow_hue = blend(hex(0xFFFFFF), w.tone.key, 0.35) * four(mix(0.72, 1.0, w.sun))
+    let snow_power = 0.80 * w.flakes
+    let fire_hue = blend(hex(0xFFF6D0), hex(0xDCFF6A), w.night)
+    let fire_base = mix(0.12, 1.0, w.night)
+    let n: f32 = 0.0
+    while n * 96.0 < wide + 192.0 {
+        let i = start + n - 1.0
+        n += 1.0
+        let id = i.to_i64()
+        let slow = 0.16 + 0.22 * hash(id, 332)
+        let phase = hash(id, 333) * 90.0
+        let sway = 46.0 * (w.time * slow + phase).sin() + 17.0 * (w.time * slow * 2.7 + phase).cos()
+        let x = (i + hash(id, 334)) * 96.0 + sway
+        if hash(id, 331) > 0.24 && w.snow < 0.5 {
+            let y = ground_y(x) - 26.0 - 150.0 * hash(id, 335) + 24.0 * (w.time * slow * 1.6 + phase * 2.0).sin()
+            let pulse = smooth(-0.3, 0.8, (w.time * (0.9 + slow) + phase * 3.0).sin())
+            push_spot(w, x - roll, y, 2.2, 22.0, fire_hue, fire_base * pulse, mut out)
+        }
+        if w.fall > 0.2 {
+            let ahead = w.time * (0.05 + 0.03 * slow) + hash(id, 336)
+            let t = ahead - ahead.floor()
+            let hue = blend(hex(0xE2583A), hex(0xFFC04A), hash(id, 337)) * blend(four(1.0), w.tone.wash, 0.8)
+            push_spot(w, x - roll, mix(700.0, ground_y(x) - 4.0, t), 3.4, 0.0, hue, smooth(0.0, 0.08, t) * smooth(1.0, 0.94, t), mut out)
+        }
+        if w.flakes > 0.02 {
+            for k in 0..14 {
+                let kid = id * 16 + k.to_i64()
+                let size = 1.3 + 2.4 * hash(kid, 341) * hash(kid, 342)
+                let deep = 0.45 + 0.26 * size
+                let ahead = w.time * 0.020 * deep + hash(kid, 343)
+                let y = (ahead - ahead.floor()) * 1080.0
+                let fx = (i + hash(kid, 344)) * 96.0 + 20.0 * (w.time * 0.5 * deep + phase + k.to_f32()).sin()
+                if y > 914.0 && y > ground_y(fx) - 2.0 { continue }
+                push_spot(w, fx - roll, y, size, 0.0, snow_hue, snow_power, mut out)
             }
         }
     }

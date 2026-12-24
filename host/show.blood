@@ -36,7 +36,8 @@ pub struct Status {
     pub moon_lit: f64
 }
 
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.4.0"
+pub const LOOK: f64 = 0.2
 
 pub struct Show {
     pub stage: lull.Stage
@@ -119,12 +120,14 @@ pub fn ask(hide: str, hoped: [str]) -> Status needs { std.sys.Env, std.sys.Fs, s
     fail Refused { code: "failed", why: "lull didn't react within 4 seconds" }
 }
 
-pub fn blit(fd: i32, stage: lull.Stage, w: u64, h: u64, stride: u64, from: u64, base: u64) needs { Glue } fails { std.os.Errno } {
+pub fn blit(fd: i32, stage: lull.Stage, w: u64, h: u64, stride: u64, from: u64, to: u64, base: u64) needs { Glue } fails { std.os.Errno } {
     if !(std.os.target() is .Linux) { return }
+    let end = if to < h { to } else { h }
+    if from >= end { return }
     let frame = stage.frame.view_of()
     if stage.w == w && stride == w {
-        Glue.put(fd, frame[from * w..h * w], base + from * w * 4)?
+        Glue.put(fd, frame[from * w..end * w], base + from * w * 4)?
         return
     }
-    for y in from..h { Glue.put(fd, frame[y * stage.w..y * stage.w + w], base + y * stride * 4)? }
+    for y in from..end { Glue.put(fd, frame[y * stage.w..y * stage.w + w], base + y * stride * 4)? }
 }

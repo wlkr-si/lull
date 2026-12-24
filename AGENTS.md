@@ -6,9 +6,12 @@ A Blood workspace. Run `blood guide` for syntax and `blood guide std` for the li
   `dunes.blood` the desert, `palette.blood` the colours by sun height, `heavens.blood` the real sky
   and `stage.blood` the live engine that any scene runs on.
 - `host` puts it on a screen and finds the place from the time zone. `linux.c` holds only what
-  Blood can't call itself.
+  Blood can't call itself, and `gpu_linux.c` loads Wayland EGL and OpenGL ES 3.0 via `dlopen` for
+  single-pass GPU compositing on Wayland desktops (falling back to the CPU SHM path automatically,
+  or when `LULL_NO_GPU=1`).
 - `mac.blood` and `mac.m` are the Mac app. It waits until nobody is using the Mac, then covers every
-  screen. `tools/icon`, `tools/bundle` and `tools/install` build it.
+  screen using Metal single-pass GPU compositing (falling back to IOSurface CPU blitting when
+  `LULL_NO_GPU=1`). `tools/icon`, `tools/bundle` and `tools/install` build it.
 - `cli` is the command.
 
 To make a scene, follow [CONTRIBUTING.md](CONTRIBUTING.md): it has a whole small one and the rules.
@@ -22,6 +25,22 @@ The look is painted indie-game parallax with special lighting. Never realism, ne
 function must give the same colour for the same point whenever it is asked: anything that moves
 belongs in the scene's `dress`, or in `pour` for the valley's waterfalls. Both monitors must work out
 the same scene from the clock alone, so take nothing from random numbers or saved state.
+
+Movement has to stay smooth, so keep these as they are:
+
+- Each strip holds 1x pixels and blends adjacent pixels on the fly in SIMD at quarter-pixel steps
+  (or half-pixel on a dense screen). Whole pixels tick, however many frames there are.
+- `tick` saves and restores pixels drawn by `dress` in an undo log, caches the slow backdrop in the
+  overlap zone, and recomposites only 16x8 blocks whose visible layers, columns or light shafts
+  actually changed. Slow layers stagger across four turns so no frame spikes.
+- A host draws each frame early and shows it on the beat, never when it happens to be finished.
+  `desktop.blood` takes the beat from the screen's own refresh.
+- It has to run ahead of batch work, and nice doesn't do that between services. On a console the unit
+  runs it in real time on six threads, and `LimitRTTIME` ends it if a thread never pauses. A desktop's
+  own services can't do that, so give it `CPUWeight`.
+
+Judge it by the gaps between frames as they are shown, on the real machine while it is busy, not by
+the average. `lull bench` only gives the cost.
 
 No comments in code and no test suites. After a change run `blood check` and `blood lint`, look at
 `lull sheet` for every scene, and compare `lull bench` with the last release. After touching

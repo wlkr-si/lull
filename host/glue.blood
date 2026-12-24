@@ -24,6 +24,15 @@ pub shareable extern service Glue {
     fn connect(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "lull_connect";
     fn send(sock: i32, words: [u32], gift: i32) -> i32 fails { std.os.Errno } = "lull_send";
     fn receive(sock: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "lull_receive";
+    fn gpu_open(mut dims: [u64]) -> i32 = "lull_gpu_open";
+    fn gpu_close() -> () = "lull_gpu_close";
+    fn gpu_scene(layers: u64, sky_rows: u64, bw: u64, bh: u64, meta: [u64]) -> i32 = "lull_gpu_scene";
+    fn gpu_sky(px: [u32], w: u64, rows: u64) -> () = "lull_gpu_sky";
+    fn gpu_col(layer: u64, px: [u32], stride: u64, rows: u64, k0: u64, kcount: u64) -> () = "lull_gpu_col";
+    fn gpu_rays(rays: [u8], bw: u64, bh: u64) -> () = "lull_gpu_rays";
+    fn gpu_draw(params: [f32], scrolls: [f32], sprites: [f32]) -> i32 = "lull_gpu_draw";
+    fn gpu_hide() -> i32 = "lull_gpu_hide";
+    fn gpu_poll(ms: i32, mut info: [u64]) -> i32 = "lull_gpu_poll";
 }
 
 @target(os: "macos")
@@ -40,4 +49,10 @@ pub shareable extern service Mac {
     fn awake(what: i32) -> () = "lull_mac_awake";
     fn menu(names: [u8], chosen: i32) -> () = "lull_mac_menu";
     fn picked() -> i32 = "lull_mac_picked";
+    fn gpu_ready() -> i32 = "lull_mac_gpu_ready";
+    fn gpu_scene(screen: i32, layers: u64, sky_rows: u64, bw: u64, bh: u64, meta: [u64]) -> i32 = "lull_mac_gpu_scene";
+    fn gpu_sky(screen: i32, px: [u32], w: u64, rows: u64) -> () = "lull_mac_gpu_sky";
+    fn gpu_col(screen: i32, layer: u64, px: [u32], stride: u64, rows: u64, k0: u64, kcount: u64) -> () = "lull_mac_gpu_col";
+    fn gpu_rays(screen: i32, rays: [u8], bw: u64, bh: u64) -> () = "lull_mac_gpu_rays";
+    fn gpu_draw(screen: i32, params: [f32], scrolls: [f32], sprites: [f32]) -> i32 = "lull_mac_gpu_draw";
 }

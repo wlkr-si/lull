@@ -92,12 +92,14 @@ pub fn toward(w: World, x: f32) -> f32 { hold((w.lx - x) / 520.0, -1.0, 1.0) }
 priv fn pine(dx: f32, up: f32, tall: f32, seed: f32) -> (f32, f32) {
     let t = up / tall
     if t < 0.0 || t > 1.0 { return (9.0, 0.0) }
+    let ax = dx.abs()
+    if ax > tall * 0.28 { return (9.0, 0.0) }
     let tiers = 5.0 + (seed * 3.0).floor()
     let k = (t - 0.10) * tiers / 0.90
     let f = if k < 0.0 { 0.0 } else { k - k.floor() }
     let wide = tall * 0.24 * (1.03 - t).pow(0.86) * (1.12 - 0.46 * f)
-    if t < 0.10 { return (dx.abs() - tall * 0.022, -1.0) }
-    (dx.abs() - wide, 1.0 - f)
+    if t < 0.10 { return (ax - tall * 0.022, -1.0) }
+    (ax - wide, 1.0 - f)
 }
 
 priv fn hill_y(x: f32, layer: u32) -> f32 {
@@ -190,50 +192,70 @@ priv fn cloud(w: World, x: f32, y: f32, layer: u32, side: f32) -> Ink {
     Ink { c: blend(shade, blend(shade, lit, mix(0.55, 0.92, w.sun)), step), a: best * (if layer == 0 { 0.80 } else { 0.94 }) }
 }
 
-pub fn heaven(w: World, x: f32, y: f32) -> simd<f32, 4> {
+pub fn heaven_row(w: World, row: u64, mut part: [u32]) {
+    let wide = w.w
+    let inv = 1.0 / w.unit
+    let y = (row.to_f32() + 0.5) * inv
     let t = hold(y / 800.0, 0.0, 1.0)
-    let sky = if t < 0.55 { blend(w.tone.top, w.tone.mid, smooth(0.0, 0.55, t)) } else { blend(w.tone.mid, w.tone.low, smooth(0.52, 1.0, t)) }
-    if w.night > 0.02 {
-        let q = (x * 0.34 + y * 0.94 - 1240.0 + 90.0 * (noise(x / 380.0, y / 380.0, 190) - 0.5)) / 150.0
-        let river = (-q * q).exp() * (0.55 + 0.45 * noise(x / 90.0, y / 60.0, 191))
-        let rift = 1.0 - 0.62 * (-(q - 0.12) * (q - 0.12) * 14.0).exp() * smooth(0.3, 0.6, noise(x / 130.0, y / 90.0, 192))
-        let cx = (x / 7.0).floor()
-        let cy = (y / 7.0).floor()
-        let seat = cx.to_i64() * 8191 + cy.to_i64()
-        let ex = x - (cx + 0.25 + 0.5 * hash(seat, 194)) * 7.0
-        let ey = y - (cy + 0.25 + 0.5 * hash(seat, 195)) * 7.0
-        let dust = if hash(seat, 193) < 0.42 * (-q * q * 1.4).exp() { cut((ex * ex + ey * ey).sqrt() - 0.4 - 0.7 * hash(seat, 196), 1.4) } else { 0.0 }
-        sky = screen(sky, blend(hex(0x7A58D8), hex(0x4FA6E8), smooth(-0.6, 0.6, q)) * four((river * rift * 0.34 + dust * 0.60) * w.night))
-    }
-    if w.sy < 900.0 {
-        let dx = x - w.sx
-        let dy = y - w.sy
-        let r = (dx * dx + dy * dy).sqrt()
-        let halo = (-r / 150.0).exp() * 0.50 + (-r / 520.0).exp() * 0.32
-        let rings = 0.10 * cut(r - 104.0, 3.0) + 0.08 * cut(r - 176.0, 3.0) + 0.05 * cut(r - 276.0, 3.0)
-        sky = screen(sky, w.tone.key * four(low(halo + rings, 1.0) * mix(0.35, 0.9, w.sun)))
-        sky = blend(sky, blend(w.tone.key, hex(0xFFFFFF), 0.66), cut(r - 56.0, 2.0))
-    }
-    if w.my < 900.0 && w.night > 0.0 {
-        let dx = x - w.mx
-        let dy = y - w.my
-        let r = (dx * dx + dy * dy).sqrt()
-        let halo = ((-r / 120.0).exp() * 0.42 + (-r / 420.0).exp() * 0.24 + 0.07 * cut(r - 92.0, 3.0) + 0.05 * cut(r - 150.0, 3.0)) * (0.25 + 0.75 * w.lit) * w.night
-        sky = screen(sky, hex(0xA9C4FF) * four(halo))
-        if r < 50.0 {
-            let (s, c) = w.tilt.sin_cos()
-            let u = dx / 48.0
-            let v = -dy / 48.0
-            let lx = u * c - v * s
-            let ly = u * s + v * c
-            let edge = high(0.0, 1.0 - lx * lx).sqrt() * (1.0 - 2.0 * w.lit)
-            let spot = high(high(cut(((u + 0.30) * (u + 0.30) + (v - 0.25) * (v - 0.25)).sqrt() - 0.26, 0.05), cut(((u - 0.32) * (u - 0.32) + (v + 0.10) * (v + 0.10)).sqrt() - 0.18, 0.05)), cut(((u + 0.05) * (u + 0.05) + (v + 0.48) * (v + 0.48)).sqrt() - 0.14, 0.05))
-            let face = blend(hex(0xFFF9E6), hex(0xD9DCF2), spot)
-            let c2 = blend(blend(sky, hex(0x4A5C9C), 0.35), face, cut(edge - ly, 0.05))
-            sky = blend(sky, c2, cut(r - 48.0, 2.0) * mix(0.45, 1.0, w.night))
+    let base = if t < 0.55 { blend(w.tone.top, w.tone.mid, smooth(0.0, 0.55, t)) } else { blend(w.tone.mid, w.tone.low, smooth(0.52, 1.0, t)) }
+    let has_night = w.night > 0.02
+    let has_sun = w.sy < 900.0
+    let has_moon = w.my < 900.0 && w.night > 0.0
+    let dy_s = y - w.sy
+    let dy_s2 = dy_s * dy_s
+    let sun_mix = mix(0.35, 0.9, w.sun)
+    let sun_core = blend(w.tone.key, hex(0xFFFFFF), 0.66)
+    let dy_m = y - w.my
+    let dy_m2 = dy_m * dy_m
+    let moon_k = (0.25 + 0.75 * w.lit) * w.night
+    let moon_face_k = mix(0.45, 1.0, w.night)
+    let (ms, mc) = if has_moon { w.tilt.sin_cos() } else { (0.0f32, 1.0f32) }
+    let mv = -dy_m / 48.0
+    let cy = (y / 7.0).floor()
+    let cy_i = cy.to_i64()
+    for i in 0..wide {
+        let x = w.left + (i.to_f32() + 0.5) * inv
+        let sky = base
+        if has_night {
+            let q = (x * 0.34 + y * 0.94 - 1240.0 + 90.0 * (noise(x / 380.0, y / 380.0, 190) - 0.5)) / 150.0
+            let river = (-q * q).exp() * (0.55 + 0.45 * noise(x / 90.0, y / 60.0, 191))
+            let rift = 1.0 - 0.62 * (-(q - 0.12) * (q - 0.12) * 14.0).exp() * smooth(0.3, 0.6, noise(x / 130.0, y / 90.0, 192))
+            let cx = (x / 7.0).floor()
+            let seat = cx.to_i64() * 8191 + cy_i
+            let ex = x - (cx + 0.25 + 0.5 * hash(seat, 194)) * 7.0
+            let ey = y - (cy + 0.25 + 0.5 * hash(seat, 195)) * 7.0
+            let dust = if hash(seat, 193) < 0.42 * (-q * q * 1.4).exp() { cut((ex * ex + ey * ey).sqrt() - 0.4 - 0.7 * hash(seat, 196), 1.4) } else { 0.0 }
+            sky = screen(sky, blend(hex(0x7A58D8), hex(0x4FA6E8), smooth(-0.6, 0.6, q)) * four((river * rift * 0.34 + dust * 0.60) * w.night))
         }
+        if has_sun {
+            let dx = x - w.sx
+            let r = (dx * dx + dy_s2).sqrt()
+            if r < 3400.0 {
+                let h1 = if r < 1100.0 { (-r / 150.0).exp() * 0.50 } else { 0.0 }
+                let halo = h1 + (-r / 520.0).exp() * 0.32
+                let rings = if r < 282.0 { 0.10 * cut(r - 104.0, 3.0) + 0.08 * cut(r - 176.0, 3.0) + 0.05 * cut(r - 276.0, 3.0) } else { 0.0 }
+                sky = screen(sky, w.tone.key * four(low(halo + rings, 1.0) * sun_mix))
+                if r < 60.0 { sky = blend(sky, sun_core, cut(r - 56.0, 2.0)) }
+            }
+        }
+        if has_moon {
+            let dx = x - w.mx
+            let r = (dx * dx + dy_m2).sqrt()
+            let halo = ((-r / 120.0).exp() * 0.42 + (-r / 420.0).exp() * 0.24 + 0.07 * cut(r - 92.0, 3.0) + 0.05 * cut(r - 150.0, 3.0)) * moon_k
+            sky = screen(sky, hex(0xA9C4FF) * four(halo))
+            if r < 50.0 {
+                let u = dx / 48.0
+                let lx = u * mc - mv * ms
+                let ly = u * ms + mv * mc
+                let edge = high(0.0, 1.0 - lx * lx).sqrt() * (1.0 - 2.0 * w.lit)
+                let spot = high(high(cut(((u + 0.30) * (u + 0.30) + (mv - 0.25) * (mv - 0.25)).sqrt() - 0.26, 0.05), cut(((u - 0.32) * (u - 0.32) + (mv + 0.10) * (mv + 0.10)).sqrt() - 0.18, 0.05)), cut(((u + 0.05) * (u + 0.05) + (mv + 0.48) * (mv + 0.48)).sqrt() - 0.14, 0.05))
+                let face = blend(hex(0xFFF9E6), hex(0xD9DCF2), spot)
+                let c2 = blend(blend(sky, hex(0x4A5C9C), 0.35), face, cut(edge - ly, 0.05))
+                sky = blend(sky, c2, cut(r - 48.0, 2.0) * moon_face_k)
+            }
+        }
+        part[i] = pack(sky, grain(i, row), 255)
     }
-    sky
 }
 
 priv fn cave(x: f32, y: f32, deep: f32) -> f32 {
@@ -353,7 +375,9 @@ priv fn bright_tree(w: World, x: f32, y: f32, p: Prop, side: f32) -> Ink {
     if up < 200.0 * k {
         let t = up / (200.0 * k)
         let lean = (hash(s, 236) - 0.5) * 34.0 * k * t * t
-        let wide = k * (9.0 + 15.0 * (1.0 - t).pow(6.0) + 3.0 * (1.0 - t))
+        let q = 1.0 - t
+        let q2 = q * q
+        let wide = k * (9.0 + 15.0 * q2 * q2 * q2 + 3.0 * q)
         let e = dx - lean
         let a = cut(e.abs() - wide, 1.8)
         if a > 0.0 {
@@ -378,23 +402,33 @@ pub fn sails(w: World, dx: f32, ry: f32, sn: f32, cs: f32) -> Ink {
     let r = dx * dx + ry * ry
     if r < 81.0 { return Ink { c: hex(0x6B4238) * w.tone.wash, a: cut(r.sqrt() - 8.0, 1.8) } }
     if r < 21316.0 {
-        let u = dx * cs + ry * sn
-        let v = ry * cs - dx * sn
-        if u.abs() > 27.0 && v.abs() > 27.0 { return CLEAR }
-        for _ in 0..4 {
-            if u > 4.0 && u < 144.0 {
-                let spar = v.abs() - 2.6
-                if spar < 1.0 { return Ink { c: hex(0x6B4238) * w.tone.wash, a: cut(spar, 1.8) } }
-                let cloth = high(high(30.0 - u, u - 138.0), high(3.0 - v, v - 25.0))
-                if cloth < 0.0 {
-                    let weave = high(cloth + 2.6, 2.0 - ((u - 30.0) / 18.0 - ((u - 30.0) / 18.0).floor()) * 18.0)
-                    let sheet = blend(hex(0xF6E6C4), hex(0xD9A98A), smooth(4.0, 25.0, v))
-                    return Ink { c: (if weave > 0.0 { hex(0x7E5146) } else { sheet }) * w.tone.wash, a: cut(cloth, 1.8) }
-                }
+        let u0 = dx * cs + ry * sn
+        let v0 = ry * cs - dx * sn
+        if u0.abs() > 27.0 && v0.abs() > 27.0 { return CLEAR }
+        let u: f32 = 0.0
+        let v: f32 = 0.0
+        if u0 > 4.0 && v0 > -4.0 && v0 < 26.0 {
+            u = u0
+            v = v0
+        } else if v0 > 4.0 && u0 > -26.0 && u0 < 4.0 {
+            u = v0
+            v = -u0
+        } else if u0 < -4.0 && v0 > -26.0 && v0 < 4.0 {
+            u = -u0
+            v = -v0
+        } else if v0 < -4.0 && u0 > -4.0 && u0 < 26.0 {
+            u = -v0
+            v = u0
+        } else { return CLEAR }
+        if u < 144.0 {
+            let spar = v.abs() - 2.6
+            if spar < 1.0 { return Ink { c: hex(0x6B4238) * w.tone.wash, a: cut(spar, 1.8) } }
+            let cloth = high(high(30.0 - u, u - 138.0), high(3.0 - v, v - 25.0))
+            if cloth < 0.0 {
+                let weave = high(cloth + 2.6, 2.0 - ((u - 30.0) / 18.0 - ((u - 30.0) / 18.0).floor()) * 18.0)
+                let sheet = blend(hex(0xF6E6C4), hex(0xD9A98A), smooth(4.0, 25.0, v))
+                return Ink { c: (if weave > 0.0 { hex(0x7E5146) } else { sheet }) * w.tone.wash, a: cut(cloth, 1.8) }
             }
-            let turn = u
-            u = -v
-            v = turn
         }
     }
     CLEAR
@@ -606,7 +640,9 @@ priv fn front(w: World, x: f32, y: f32) -> Ink {
         let t = up / tall
         let bend = (hash(id, 313) - 0.5) * 190.0 * t * t
         let cx = (i + hash(id, 314)) * 30.0 + bend
-        best = high(best, cut((x - cx).abs() - 13.0 * (1.0 - t).pow(0.7), 7.0))
+        let ax = (x - cx).abs()
+        if ax >= 17.0 { continue }
+        best = high(best, cut(ax - 13.0 * (1.0 - t).pow(0.7), 7.0))
     }
     Ink { c: blend(hex(0x0C1230), w.tone.haze, 0.07) , a: best * 0.97 }
 }
@@ -735,6 +771,37 @@ pub fn fall_at(x: f32) -> (f32, f32) {
     let id = i.to_i64()
     let half = 120.0 + 90.0 * hash(id, 321)
     ((i + 0.3 + 0.4 * hash(id, 322)) * 1900.0 + half * 0.60, 420.0 + 90.0 * hash(id, 323))
+}
+
+pub fn fall_column(w: World, x: f32) -> (f32, f32, f32, f32) {
+    let i = (x / 1900.0).floor()
+    let id = i.to_i64()
+    let half = 120.0 + 90.0 * hash(id, 321)
+    let cx = (i + 0.3 + 0.4 * hash(id, 322)) * 1900.0
+    let cy = 420.0 + 90.0 * hash(id, 323)
+    let u = (x - cx) / half
+    let top = cy + 9.0 * u * u - 5.0 * curve((x - cx) / 38.0 + 50.0, 324)
+    let bot = if u.abs() < 1.0 {
+        let grass_end = top + 13.0 + 7.0 * curve((x - cx) / 9.0 + 90.0, 326)
+        let hang = (1.0 - u.abs().pow(1.7)) * half * (0.62 + 0.62 * tent((x - cx) / 27.0 + 70.0, 325 + (id & 7).to_u32()))
+        high(grass_end, top + hang + 1.0)
+    } else {
+        cy + 4.0
+    }
+    let fx = x - cx - half * 0.60
+    (fx, cy + 4.0, bot, if fx.abs() < 26.0 { 1.0 } else { 0.0 })
+}
+
+@inline(always)
+pub fn fall_ink(w: World, fx: f32, cy4: f32, y: f32) -> Ink {
+    let fall = y - cy4
+    if fall <= 0.0 || fall >= 290.0 { return CLEAR }
+    let wide = 6.5 + fall * 0.035
+    let ax = fx.abs()
+    if ax > wide + 1.6 { return CLEAR }
+    let streak = noise(fx / 2.4 + 60.0, y / 38.0 - w.time * 3.4 + 200000.0, 328)
+    let a = cut(ax - wide, 3.0) * smooth(290.0, 60.0, fall) * (0.55 + 0.45 * streak)
+    Ink { c: blend(hex(0xD8F6FF) * w.tone.wash, w.tone.haze, 0.18), a }
 }
 
 pub fn World.new(scene: Scene, w: u64, h: u64, left: f32, full: f32, place: Place, unix: f64) -> World {
