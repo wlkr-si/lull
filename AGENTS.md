@@ -44,5 +44,10 @@ Agents must be able to carry on working under the picture, so keep these as they
 Build with `BLOOD_CPU=x86-64-v2` and `x86-64-v3`, raise the version in `cli/main.blood` and
 `host/show.blood`, then publish both files as a GitHub release named `v<version>`.
 
+On a Mac, run `LULL_SIGN_IDENTITY=- tools/bundle`, pack `Lull.app` with `tar -czf
+Lull-macos-arm64.tar.gz -C build Lull.app` and add it to the release. Signing it with a certificate
+would put its owner's name in the file. Then raise the version and checksum of `lull` in
+[homebrew-tap](https://github.com/wlkr-si/homebrew-tap).
+
 Never read screen memory back from a console's graphics card to check the picture. On an old
 nouveau card it wedged the driver. Use `lull shot`.
